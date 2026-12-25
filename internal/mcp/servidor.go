@@ -1,12 +1,13 @@
 // Package mcp implementa o servidor MCP (Model Context Protocol) do
-// recompositor sobre stdio, com JSON-RPC 2.0 delimitado por linhas —
-// o transporte que os apps de chat usam para conectar servidores locais.
+// recompositor, com JSON-RPC 2.0 em dois transportes sobre o mesmo
+// núcleo: stdio delimitado por linhas (o que os apps de chat usam para
+// conectar servidores locais) e HTTP POST /mcp (o que a camada visual
+// embutida consome; ver http.go).
 //
 // Este é o "cérebro" do produto: qualquer chat que fala MCP conecta e
 // ganha as ferramentas de abrir, desmontar e reorganizar páginas. A
-// interface visual (o modal) é uma camada posterior; onde ela não
-// existir, o fallback é o texto estruturado que estas ferramentas
-// devolvem.
+// interface visual (o modal) consome estas mesmas ferramentas; onde ela
+// não existir, o fallback é o texto estruturado que elas devolvem.
 package mcp
 
 import (
@@ -16,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/informeai/recompor/internal/blocos"
@@ -32,6 +34,10 @@ type BuscarPagina func(url string) (html string, urlFinal string, err error)
 type Servidor struct {
 	Sessao *estado.Sessao
 	Buscar BuscarPagina
+	// mu serializa o tratamento das requisições: a sessão guarda uma
+	// página aberta por vez, e o transporte HTTP pode receber chamadas
+	// concorrentes (no stdio elas já chegam uma a uma).
+	mu sync.Mutex
 }
 
 // Novo cria um servidor com o buscador HTTP padrão.
@@ -101,30 +107,40 @@ func (s *Servidor) Servir(entrada io.Reader, saida io.Writer) error {
 		if linha == "" {
 			continue
 		}
-		var req requisicao
-		if err := json.Unmarshal([]byte(linha), &req); err != nil {
-			s.escrever(escritor, resposta{
-				JSONRPC: "2.0",
-				Error:   &erroRPC{Code: -32700, Message: "JSON inválido: " + err.Error()},
-			})
-			continue
-		}
-		resp, responder := s.tratar(req)
-		if responder {
-			s.escrever(escritor, resp)
+		if dados, responder := s.tratarMensagem([]byte(linha)); responder {
+			escritor.Write(dados)
+			escritor.WriteByte('\n')
+			escritor.Flush()
 		}
 	}
 	return leitor.Err()
 }
 
-func (s *Servidor) escrever(w *bufio.Writer, resp resposta) {
-	dados, _ := json.Marshal(resp)
-	w.Write(dados)
-	w.WriteByte('\n')
-	w.Flush()
+// tratarMensagem é o núcleo compartilhado pelos transportes stdio e
+// HTTP: recebe uma mensagem JSON-RPC 2.0 e devolve a resposta já
+// serializada. Notificações (sem id) devolvem responder == false —
+// nenhum dos transportes responde a elas.
+func (s *Servidor) tratarMensagem(dados []byte) (respostaJSON []byte, responder bool) {
+	var req requisicao
+	if err := json.Unmarshal(dados, &req); err != nil {
+		resp := resposta{
+			JSONRPC: "2.0",
+			Error:   &erroRPC{Code: -32700, Message: "JSON inválido: " + err.Error()},
+		}
+		serializada, _ := json.Marshal(resp)
+		return serializada, true
+	}
+	resp, responder := s.tratar(req)
+	if !responder {
+		return nil, false
+	}
+	serializada, _ := json.Marshal(resp)
+	return serializada, true
 }
 
 func (s *Servidor) tratar(req requisicao) (resposta, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	notificacao := len(req.ID) == 0
 	ok := func(result any) (resposta, bool) {
 		return resposta{JSONRPC: "2.0", ID: req.ID, Result: result}, !notificacao
@@ -141,7 +157,7 @@ func (s *Servidor) tratar(req requisicao) (resposta, bool) {
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{
 				"name":    "recompor",
-				"version": "0.1.0",
+				"version": "0.2.0",
 			},
 			"instructions": "Visualizador recompositor: abre páginas da web e as " +
 				"devolve desmontadas em blocos semânticos agrupados (título, preço, " +

@@ -12,19 +12,24 @@ usuário poder conferir.
 > O navegador mostra a web como ela foi feita. O recompositor mostra a web
 > como você quer ver.
 
-## Arquitetura: MCP primeiro, UI depois
+## Arquitetura: MCP primeiro, UI sobre o mesmo motor
 
-O produto tem três camadas, nesta ordem de construção:
+O produto tem três camadas:
 
-1. **Servidor MCP (este repositório)** — o cérebro. Expõe as ferramentas de
-   abrir, desmontar e reorganizar páginas via
+1. **Servidor MCP** — o cérebro. Expõe as ferramentas de abrir, desmontar e
+   reorganizar páginas via
    [Model Context Protocol](https://modelcontextprotocol.io). Qualquer app
    de chat que fala MCP conecta e ganha as ferramentas, sem negociação
    plataforma por plataforma. Roda **local, na máquina do usuário**: a página
    aberta e as preferências dele não saem do computador.
-2. **Componente de UI (o modal)** — a cara. Os blocos viram uma tela
-   arrastável dentro da conversa, com “ver original” e permissão da IA
-   visível. É o upgrade de experiência, construído sobre o mesmo motor.
+2. **Camada visual (o modal)** — a cara, **já neste repositório**. Uma página
+   única embutida no binário (`go:embed`, sem framework, sem CDN) que simula
+   um app de chat de IA e abre o visualizador sobre ele. Ela não tem motor
+   próprio: conversa com o servidor MCP do próprio binário via `POST /mcp`,
+   chamando as mesmas ferramentas que um app de chat chamaria. Blocos
+   agrupados e rotulados, arrastar para reordenar, ocultar/mostrar, presets,
+   instrução em português, salvar disposição, “ver original” e permissão da
+   IA visível e pausável.
 3. **Fallback textual** — onde o chat não embutir UI, as ferramentas já
    devolvem os blocos em JSON estruturado, e a IA apresenta no formato que
    o chat tiver. Funciona em todo lugar desde o primeiro dia.
@@ -40,6 +45,26 @@ go build -o recompor ./cmd/recompor
 ```
 
 Logs vão para `stderr`; `stdout` é o canal do protocolo.
+
+### Camada visual
+
+```bash
+go run ./cmd/recompor --http :8080
+# abra http://localhost:8080
+```
+
+O mesmo binário, com `--http`, serve a UI embutida em `GET /` e o MCP em
+`POST /mcp` (JSON-RPC 2.0, CORS liberado para uso local). Na tela: um chat
+de IA simulado ao fundo e o modal do visualizador sobre ele. Cole uma URL
+(ou use os exemplos de loja/notícia/vaga), veja a página desmontada em
+blocos, arraste para reordenar, oculte o que não quer, peça “preço
+primeiro” ou “esconde comentários”, salve a disposição para as próximas
+páginas daquele tipo, confira o “ver original” e pause a IA quando quiser
+— pausada, ela não abre nem lê nada. Fechar o modal não perde a conversa:
+dá para reabrir do cartão que fica no chat.
+
+Sem a flag `--http`, nada muda: o binário continua falando MCP em stdio
+para os apps de chat conectarem.
 
 Testes:
 
@@ -106,6 +131,10 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
 - A extração é heurística (parser HTML próprio, só stdlib): páginas muito
   dependentes de JavaScript podem vir incompletas, porque não executamos JS.
 - Uma página aberta por vez por sessão.
+- Na camada visual, arrastar/ocultar blocos individuais vale para a página
+  aberta; ao salvar, a disposição persistida é por **tipo** de bloco (ordem
+  dos tipos + tipos totalmente ocultos), que é o que se aplica às próximas
+  páginas daquele tipo.
 - A classificação de blocos pode errar em layouts exóticos; o preset
   `completo` e o `ver_original` são a rede de segurança.
 
@@ -114,8 +143,12 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
 - [x] Servidor MCP via stdio com as seis ferramentas acima
 - [x] Extração e classificação de blocos só com stdlib
 - [x] Presets + instruções em pt-BR + disposições salvas por tipo de página
-- [ ] Componente de UI: o modal recompositor dentro do chat
-- [ ] Navegador real por trás (páginas com JS, login com o usuário no comando)
+- [x] Camada visual: transporte HTTP (`POST /mcp`) + UI embutida no binário
+      (`--http :8080`), o modal recompositor sobre um chat simulado,
+      consumindo o MCP de verdade
+- [ ] O modal dentro de apps de chat reais (plugin/componente por plataforma)
+- [ ] Navegador real por trás (renderização de JS e páginas autenticadas,
+      com o usuário no comando) — continua pendente
 - [ ] Ações na página com permissão visível (clicar, preencher formulário)
 - [ ] Disposições compartilháveis (a “minha tela pra lojas” de uma pessoa
       servir de ponto de partida pra outra)
@@ -123,8 +156,9 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
 ## Estrutura
 
 ```
-cmd/recompor/   binário do servidor MCP
+cmd/recompor/   binário (stdio sem flags; camada visual com --http)
 internal/blocos/        extração, classificação e reorganização de blocos
 internal/estado/        sessão, permissão da IA e disposições persistidas
-internal/mcp/           protocolo MCP (JSON-RPC 2.0 sobre stdio) e ferramentas
+internal/mcp/           protocolo MCP (JSON-RPC 2.0 em stdio e HTTP) e ferramentas
+internal/webui/         camada visual embutida (index.html via go:embed)
 ```

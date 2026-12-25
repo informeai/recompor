@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recompor — visualizador dentro do chat</title>
+<style>
+  :root{
+    --bg:#0d1117; --painel:#161b22; --painel2:#1c2330; --borda:#30363d;
+    --texto:#e6edf3; --muted:#8b949e; --verde:#3fb950; --vermelho:#f85149;
+    --amarelo:#d29922; --azul:#58a6ff; --roxo:#bc8cff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--texto);
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:15px;line-height:1.5}
+  button{font:inherit;cursor:pointer;background:var(--painel2);color:var(--texto);
+    border:1px solid var(--borda);border-radius:6px;padding:.35rem .7rem}
+  button:hover{border-color:var(--muted)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primario{background:#1f6feb;border-color:#1f6feb;color:#fff}
+  input{font:inherit;background:var(--bg);color:var(--texto);
+    border:1px solid var(--borda);border-radius:6px;padding:.45rem .6rem;min-width:0}
+  a{color:var(--azul)}
+
+  /* ---------- chat simulado ao fundo ---------- */
+  #chat{max-width:760px;margin:0 auto;padding:1rem 1rem 7rem}
+  #chat header{display:flex;align-items:baseline;gap:.6rem;flex-wrap:wrap;
+    border-bottom:1px solid var(--borda);padding-bottom:.6rem;margin-bottom:1rem}
+  #chat header h1{font-size:1.15rem;margin:0}
+  #chat header .sub{color:var(--muted);font-size:.85rem}
+  .msg{margin:.7rem 0;padding:.6rem .8rem;border-radius:10px;max-width:92%;
+    white-space:pre-wrap;word-break:break-word}
+  .msg.usuario{background:#1f6feb;color:#fff;margin-left:auto}
+  .msg.ia{background:var(--painel);border:1px solid var(--borda)}
+  .msg .quem{display:block;font-size:.72rem;color:var(--muted);margin-bottom:.25rem}
+  .msg.usuario .quem{color:#cfe3ff}
+  #cartao-reabrir{display:none;margin:.7rem 0;padding:.7rem .8rem;
+    background:var(--painel);border:1px dashed var(--borda);border-radius:10px}
+  #barra-chat{position:fixed;left:0;right:0;bottom:0;background:var(--bg);
+    border-top:1px solid var(--borda);padding:.7rem 1rem}
+  #barra-chat .interno{max-width:760px;margin:0 auto;display:flex;gap:.5rem}
+  #barra-chat input{flex:1}
+
+  /* ---------- modal do visualizador ---------- */
+  #fundo-modal{position:fixed;inset:0;background:rgba(1,4,9,.72);
+    display:none;align-items:flex-start;justify-content:center;
+    padding:1rem .6rem;overflow-y:auto;z-index:10}
+  #fundo-modal.aberto{display:flex}
+  #modal{background:var(--painel);border:1px solid var(--borda);border-radius:12px;
+    width:100%;max-width:860px;padding:1rem;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+  #modal-topo{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;
+    border-bottom:1px solid var(--borda);padding-bottom:.7rem;margin-bottom:.8rem}
+  #modal-topo .titulo{font-weight:bold}
+  #modal-topo .espaco{flex:1}
+  #permissao{display:flex;align-items:center;gap:.45rem;font-size:.85rem}
+  #permissao .ponto{width:.65rem;height:.65rem;border-radius:50%;background:var(--verde)}
+  #permissao.pausada .ponto{background:var(--vermelho)}
+  .linha{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.55rem 0}
+  .linha input[type=url],.linha input[type=text]{flex:1}
+  .rotulo-linha{color:var(--muted);font-size:.82rem}
+  #meta-pagina{color:var(--muted);font-size:.85rem;word-break:break-all}
+  #erro{display:none;background:#3d1417;border:1px solid var(--vermelho);
+    color:#ffb4ae;border-radius:8px;padding:.6rem .8rem;margin:.6rem 0;
+    white-space:pre-wrap;word-break:break-word}
+  #status{color:var(--muted);font-size:.87rem;min-height:1.3em;margin:.4rem 0}
+  #bloqueio{display:none;text-align:center;padding:2rem 1rem;
+    border:1px dashed var(--vermelho);border-radius:10px;margin:.8rem 0}
+  #bloqueio .grande{font-size:1.05rem;margin-bottom:.5rem}
+
+  /* ---------- blocos ---------- */
+  #blocos{display:flex;flex-direction:column;gap:.6rem;margin:.8rem 0}
+  .bloco{background:var(--painel2);border:1px solid var(--borda);
+    border-radius:10px;padding:.65rem .8rem}
+  .bloco.arrastando{opacity:.45;border-style:dashed}
+  .bloco .cabeca{display:flex;align-items:center;gap:.5rem;margin-bottom:.35rem}
+  .bloco .tipo{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;
+    padding:.08rem .45rem;border-radius:99px;border:1px solid var(--borda);color:var(--muted)}
+  .bloco[data-tipo=preco] .tipo{color:var(--verde);border-color:var(--verde)}
+  .bloco[data-tipo=titulo] .tipo{color:var(--azul);border-color:var(--azul)}
+  .bloco[data-tipo=avaliacao] .tipo{color:var(--amarelo);border-color:var(--amarelo)}
+  .bloco[data-tipo=propaganda] .tipo{color:var(--vermelho);border-color:var(--vermelho)}
+  .bloco[data-tipo=acao] .tipo{color:var(--roxo);border-color:var(--roxo)}
+  .bloco .acoes{margin-left:auto;display:flex;gap:.3rem}
+  .bloco .acoes button{padding:.1rem .45rem;font-size:.8rem}
+  .bloco .conteudo{word-break:break-word;white-space:pre-wrap}
+  .bloco[data-tipo=titulo] .conteudo{font-size:1.3rem;font-weight:bold;line-height:1.3}
+  .bloco[data-tipo=preco] .conteudo{font-size:1.45rem;font-weight:bold;color:var(--verde)}
+  .bloco[data-tipo=avaliacao] .conteudo{color:var(--amarelo)}
+  .bloco[data-tipo=comentario] .conteudo{font-style:italic;color:#c9d1d9}
+  .bloco img{max-width:100%;height:auto;border-radius:8px;display:block}
+  .bloco .botao-acao{display:inline-block;background:#238636;color:#fff;
+    padding:.45rem .9rem;border-radius:8px;text-decoration:none;font-weight:bold}
+  #ocultos{border-top:1px solid var(--borda);margin-top:.8rem;padding-top:.6rem}
+  #ocultos .item{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;
+    color:var(--muted);font-size:.88rem;margin:.3rem 0}
+  #ocultos .item .trecho{flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  #original{display:none;margin:.8rem 0}
+  #original iframe{width:100%;height:55vh;border:1px solid var(--borda);
+    border-radius:10px;background:#fff}
+  .vazio{color:var(--muted);text-align:center;padding:1.6rem .5rem}
+  @media (max-width:560px){
+    .msg{max-width:100%}
+    #modal{padding:.75rem}
+    .bloco[data-tipo=titulo] .conteudo{font-size:1.12rem}
+    .bloco[data-tipo=preco] .conteudo{font-size:1.25rem}
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== chat de IA simulado (a conversa continua atrás do modal) ===== -->
+<main id="chat">
+  <header>
+    <h1>&gt;_ recompor</h1>
+    <span class="sub">chat de IA (simulado) + visualizador MCP de verdade</span>
+  </header>
+  <div id="conversa"></div>
+  <div id="cartao-reabrir">
+    <div id="cartao-texto"></div>
+    <div class="linha"><button id="btn-reabrir" class="primario">Reabrir visualizador</button></div>
+  </div>
+</main>
+<div id="barra-chat">
+  <div class="interno">
+    <input id="entrada-chat" type="text"
+      placeholder="Cole uma URL ou peça: abre essa página pra mim…">
+    <button id="btn-chat" class="primario">Enviar</button>
+  </div>
+</div>
+
+<!-- ===== modal do visualizador recompositor ===== -->
+<div id="fundo-modal" role="dialog" aria-modal="true" aria-label="Visualizador recompositor">
+  <section id="modal">
+    <div id="modal-topo">
+      <span class="titulo">▦ visualizador</span>
+      <span class="espaco"></span>
+      <span id="permissao" title="Permissão da IA de ver e agir sobre as páginas">
+        <span class="ponto"></span><span id="permissao-texto">IA pode ver a página</span>
+        <button id="btn-permissao">Pausar IA</button>
+      </span>
+      <button id="btn-fechar" title="Fecha o modal; a conversa continua atrás">✕ fechar</button>
+    </div>
+
+    <div class="linha">
+      <input id="url" type="url" placeholder="https://exemplo.com/pagina" autocomplete="off">
+      <button id="btn-abrir" class="primario">Abrir</button>
+    </div>
+    <div class="linha">
+      <span class="rotulo-linha">exemplos:</span>
+      <button data-exemplo="loja">loja</button>
+      <button data-exemplo="noticia">notícia</button>
+      <button data-exemplo="vaga">vaga</button>
+      <button data-exemplo="example">example.com</button>
+    </div>
+
+    <div id="erro" role="alert"></div>
+    <div id="status"></div>
+
+    <div id="bloqueio">
+      <div class="grande">⏸ Permissão da IA pausada</div>
+      <p>A IA não pode abrir nem ler página nenhuma enquanto estiver pausada.<br>
+      Nada foi enviado, nada está sendo visto.</p>
+      <button id="btn-retomar" class="primario">Retomar permissão</button>
+    </div>
+
+    <div id="conteudo-modal">
+      <div id="meta-pagina"></div>
+
+      <div class="linha" id="presets">
+        <span class="rotulo-linha">disposição:</span>
+        <button data-preset="essencial">Essencial</button>
+        <button data-preset="compra">Compra</button>
+        <button data-preset="leitura">Leitura</button>
+        <button data-preset="completo">Completo</button>
+      </div>
+      <div class="linha">
+        <input id="instrucao" type="text"
+          placeholder="Peça em português: “preço primeiro”, “esconde comentários”…">
+        <button id="btn-instrucao">Reorganizar</button>
+      </div>
+      <div class="linha">
+        <button id="btn-salvar">Salvar esta disposição</button>
+        <button id="btn-original">Ver original</button>
+        <span class="rotulo-linha" id="contador-ocultos"></span>
+      </div>
+
+      <div id="original">
+        <div class="rotulo-linha" style="margin-bottom:.4rem">
+          Página original, do jeito que o site a fez (iframe isolado, sem scripts):
+        </div>
+        <iframe id="iframe-original" sandbox="" title="Página original"></iframe>
+      </div>
+
+      <div id="blocos"><div class="vazio">Abra uma URL ou um exemplo acima —
+        a página chega desmontada em blocos, na sua disposição.</div></div>
+
+      <div id="ocultos"></div>
+    </div>
+  </section>
+</div>
+
+<script>
+"use strict";
+/* A UI conversa com o servidor MCP do próprio binário via POST /mcp,
+   chamando as ferramentas reais. Nada aqui simula o motor. */
+let proximoId = 1;
+async function rpc(metodo, params) {
+  const resp = await fetch("/mcp", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({jsonrpc: "2.0", id: proximoId++, method: metodo, params: params || {}})
+  });
+  if (!resp.ok) throw new Error("servidor respondeu HTTP " + resp.status);
+  const dados = await resp.json();
+  if (dados.error) throw new Error(dados.error.message);
+  return dados.result;
+}
+async function ferramenta(nome, argumentos) {
+  const resultado = await rpc("tools/call", {name: nome, arguments: argumentos || {}});
+  const texto = (resultado.content && resultado.content[0] && resultado.content[0].text) || "";
+  if (resultado.isError) throw new Error(texto || ("a ferramenta " + nome + " falhou"));
+  try { return JSON.parse(texto); } catch (_) { return texto; }
+}
+
+/* ---------- estado da tela ---------- */
+const estado = {
+  blocos: [],          // todos os blocos, na ordem atual (visíveis e ocultos)
+  pagina: null,        // {url, titulo, tipo_pagina, rastreadores_removidos}
+  permissao: true,
+  originalAberto: false
+};
+const $ = (id) => document.getElementById(id);
+const rotulosTipo = {titulo:"título", preco:"preço", foto:"foto", avaliacao:"avaliação",
+  texto:"texto", acao:"ação", link:"link", formulario:"formulário",
+  comentario:"comentário", propaganda:"propaganda"};
+
+/* ---------- conversa simulada ---------- */
+function mensagem(quem, texto) {
+  const div = document.createElement("div");
+  div.className = "msg " + quem;
+  const rotulo = document.createElement("span");
+  rotulo.className = "quem";
+  rotulo.textContent = quem === "usuario" ? "você" : "ia";
+  div.append(rotulo, document.createTextNode(texto));
+  $("conversa").appendChild(div);
+  window.scrollTo(0, document.body.scrollHeight);
+  return div;
+}
+
+/* ---------- modal ---------- */
+function abrirModal() { $("fundo-modal").classList.add("aberto"); }
+function fecharModal() {
+  $("fundo-modal").classList.remove("aberto");
+  if (estado.pagina) {
+    $("cartao-texto").textContent =
+      "▦ Visualizador fechado — “" + (estado.pagina.titulo || estado.pagina.url) +
+      "” continua aberto na sessão, do jeito que você deixou.";
+    $("cartao-reabrir").style.display = "block";
+  }
+}
+$("btn-fechar").addEventListener("click", fecharModal);
+$("btn-reabrir").addEventListener("click", abrirModal);
+$("fundo-modal").addEventListener("click", (e) => {
+  if (e.target === $("fundo-modal")) fecharModal();
+});
+
+/* ---------- erro/status ---------- */
+function mostrarErro(texto) {
+  const el = $("erro");
+  el.textContent = texto;
+  el.style.display = texto ? "block" : "none";
+}
+function status(texto) { $("status").textContent = texto || ""; }
+async function comErro(acao) {
+  mostrarErro("");
+  try { await acao(); }
+  catch (e) { mostrarErro("⚠ " + e.message); status(""); }
+}
+
+/* ---------- permissão da IA ---------- */
+function pintarPermissao() {
+  $("permissao").classList.toggle("pausada", !estado.permissao);
+  $("permissao-texto").textContent = estado.permissao
+    ? "IA pode ver a página" : "IA pausada — não vê nada";
+  $("btn-permissao").textContent = estado.permissao ? "Pausar IA" : "Retomar IA";
+  $("bloqueio").style.display = estado.permissao ? "none" : "block";
+  $("conteudo-modal").style.display = estado.permissao ? "" : "none";
+}
+async function definirPermissao(acao) {
+  await comErro(async () => {
+    const r = await ferramenta("permissao_ia", {acao: acao});
+    estado.permissao = !!r.permissao_ia;
+    pintarPermissao();
+    mensagem("ia", estado.permissao
+      ? "Permissão retomada — posso abrir e ler páginas de novo."
+      : "Permissão pausada. Não abro nem leio página nenhuma até você retomar.");
+  });
+}
+$("btn-permissao").addEventListener("click", () =>
+  definirPermissao(estado.permissao ? "pausar" : "retomar"));
+$("btn-retomar").addEventListener("click", () => definirPermissao("retomar"));
+
+/* ---------- abrir página ---------- */
+async function sincronizarBlocos() {
+  const lista = await ferramenta("listar_blocos", {incluir_ocultos: true});
+  estado.blocos = lista.blocos || [];
+  renderizar();
+}
+async function abrir(argumentos, descricaoChat) {
+  abrirModal();
+  await comErro(async () => {
+    status("abrindo e desmontando a página…");
+    const r = await ferramenta("abrir_url", argumentos);
+    estado.pagina = r;
+    estado.originalAberto = false;
+    $("original").style.display = "none";
+    $("btn-original").textContent = "Ver original";
+    await sincronizarBlocos();
+    const ocultos = estado.blocos.filter(b => b.oculto).length;
+    let resumo = "Abri “" + (r.titulo || r.url) + "” (" + r.tipo_pagina + "): " +
+      (estado.blocos.length - ocultos) + " blocos visíveis, " + ocultos + " ocultos";
+    if (r.rastreadores_removidos) resumo += ", " + r.rastreadores_removidos + " rastreadores removidos";
+    resumo += ".";
+    if (r.disposicao_aplicada) resumo += " " + r.disposicao_aplicada + ".";
+    status(resumo);
+    if (descricaoChat) mensagem("ia", resumo);
+  });
+}
+$("btn-abrir").addEventListener("click", () => {
+  let url = $("url").value.trim();
+  if (!url) { mostrarErro("⚠ Cole uma URL primeiro (ou use um exemplo)."); return; }
+  if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+  mensagem("usuario", "abre essa página pra mim: " + url);
+  abrir({url: url}, true);
+});
+$("url").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-abrir").click(); });
+
+const exemplos = {
+  loja: {url: "https://loja.exemplo.com/teclado", html:
+    "<html><head><title>Loja Exemplo — Teclado Mecânico</title><script src='https://tracker.exemplo/x.js'></scr" + "ipt></head><body>" +
+    "<div class='cookie-banner'><p>Aceite nossos cookies para continuar navegando!</p></div>" +
+    "<h1>Teclado Mecânico ABNT2 Switch Azul</h1>" +
+    "<img src='https://placehold.co/640x360/png?text=teclado' alt='Foto do teclado mecânico'>" +
+    "<div class='rating'>★★★★★ 4,8 de 5 · 1.240 avaliações</div>" +
+    "<span class='preco'>R$ 349,90</span><p>em até 10x sem juros no cartão</p>" +
+    "<a class='btn-comprar' href='https://loja.exemplo.com/comprar'>Comprar agora</a> " +
+    "<button>Adicionar ao carrinho</button>" +
+    "<p>Switches azuis com clique audível, keycaps PBT double-shot e cabo USB-C destacável. " +
+    "Ideal para quem digita o dia todo e quer o layout ABNT2 de verdade, com ç no lugar certo.</p>" +
+    "<div class='publicidade'><p>ASSINE JÁ o plano premium e ganhe 50% OFF!!!</p></div>" +
+    "<div class='comentarios'><div class='comentario'><p>Comprei mês passado, o clique é viciante. Recomendo demais.</p></div>" +
+    "<div class='comentario'><p>Chegou em 3 dias, muito bem embalado.</p></div></div>" +
+    "</body></html>"},
+  noticia: {url: "https://jornal.exemplo.com/cidade", html:
+    "<html><head><title>Jornal Exemplo — Nova ciclovia</title></head><body>" +
+    "<h1>Cidade inaugura 12 km de ciclovia ligando o centro à zona norte</h1>" +
+    "<p>Publicado em 25 de dezembro de 2026, atualizado em 25 de dezembro de 2026.</p>" +
+    "<img src='https://placehold.co/640x360/png?text=ciclovia' alt='Ciclistas na nova ciclovia'>" +
+    "<p>A prefeitura inaugurou nesta quinta-feira o trecho que faltava para ligar o centro à zona norte " +
+    "por uma via exclusiva para bicicletas, com iluminação nova e sinalização horizontal em todo o percurso.</p>" +
+    "<p>Moradores ouvidos pela reportagem comemoraram a obra, mas cobraram manutenção das calçadas no entorno " +
+    "e a conclusão do segundo trecho, prometido para o primeiro semestre do ano que vem.</p>" +
+    "<p>Segundo a secretaria de mobilidade, a estimativa é que cerca de quatro mil pessoas usem a ciclovia " +
+    "por dia já nos primeiros meses, reduzindo o trânsito nos horários de pico.</p>" +
+    "<div class='newsletter'><p>Receba as notícias no seu e-mail! Assine a newsletter.</p></div>" +
+    "<div class='comentarios'><div class='comentario'><p>Finalmente! Uso todo dia pra ir trabalhar.</p></div></div>" +
+    "</body></html>"},
+  vaga: {url: "https://vagas.exemplo.com/backend-go", html:
+    "<html><head><title>Vaga — Desenvolvedor Backend Go</title></head><body>" +
+    "<h1>Desenvolvedor(a) Backend Go Pleno/Sênior — Remoto</h1>" +
+    "<p>Salário: R$ 10.000,00 mensais (PJ). Vaga 100% remota para todo o Brasil.</p>" +
+    "<h2>Requisitos</h2>" +
+    "<p>Experiência com Go em produção, APIs REST, PostgreSQL e Docker. Conhecimento de AWS é um diferencial. " +
+    "Trabalhamos com microsserviços e observabilidade desde o primeiro dia.</p>" +
+    "<p>Benefícios: plano de saúde, vale refeição e auxílio home office. Processo seletivo com entrevista " +
+    "técnica e conversa com o time, sem teste eliminatório longo.</p>" +
+    "<a class='btn' href='https://vagas.exemplo.com/candidatar'>Candidatar-se agora</a>" +
+    "<form action='/candidatar'><input name='nome' placeholder='Seu nome'>" +
+    "<input name='email' placeholder='Seu e-mail'><textarea name='mensagem' placeholder='Por que você?'></textarea></form>" +
+    "<div class='banner'><p>Curso de Go com 80% de desconto, só hoje!</p></div>" +
+    "</body></html>"}
+};
+document.querySelectorAll("[data-exemplo]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const nome = btn.dataset.exemplo;
+    if (nome === "example") {
+      mensagem("usuario", "abre o example.com pra mim");
+      abrir({url: "https://example.com"}, true);
+    } else {
+      mensagem("usuario", "abre o exemplo de " + nome);
+      abrir(exemplos[nome], true);
+    }
+  });
+});
+
+/* ---------- renderização dos blocos ---------- */
+function renderizar() {
+  const meta = $("meta-pagina");
+  if (estado.pagina) {
+    meta.textContent = (estado.pagina.titulo ? estado.pagina.titulo + " · " : "") +
+      estado.pagina.url + " · tipo: " + estado.pagina.tipo_pagina;
+  } else meta.textContent = "";
+
+  const visiveis = estado.blocos.filter(b => !b.oculto);
+  const ocultos = estado.blocos.filter(b => b.oculto);
+  const propaganda = ocultos.filter(b => b.tipo === "propaganda").length;
+  $("contador-ocultos").textContent = ocultos.length
+    ? ocultos.length + " bloco(s) oculto(s)" +
+      (propaganda ? " · " + propaganda + " de propaganda" : "")
+    : "";
+
+  const caixa = $("blocos");
+  caixa.textContent = "";
+  if (!estado.pagina) {
+    caixa.innerHTML = "<div class='vazio'>Abra uma URL ou um exemplo acima — " +
+      "a página chega desmontada em blocos, na sua disposição.</div>";
+  } else if (!visiveis.length) {
+    caixa.innerHTML = "<div class='vazio'>Nenhum bloco visível nesta disposição. " +
+      "Use o preset Completo ou mostre blocos na lista de ocultos abaixo.</div>";
+  }
+  visiveis.forEach((bloco) => caixa.appendChild(cartaoBloco(bloco)));
+
+  const caixaOcultos = $("ocultos");
+  caixaOcultos.textContent = "";
+  if (ocultos.length) {
+    const titulo = document.createElement("div");
+    titulo.className = "rotulo-linha";
+    titulo.textContent = "ocultos (nada some em segredo — você pode mostrar):";
+    caixaOcultos.appendChild(titulo);
+    ocultos.forEach((bloco) => {
+      const item = document.createElement("div");
+      item.className = "item";
+      const tipo = document.createElement("span");
+      tipo.textContent = "[" + (rotulosTipo[bloco.tipo] || bloco.tipo) + "]";
+      const trecho = document.createElement("span");
+      trecho.className = "trecho";
+      trecho.textContent = bloco.conteudo || bloco.url || "";
+      trecho.title = trecho.textContent;
+      const mostrar = document.createElement("button");
+      mostrar.textContent = "mostrar";
+      mostrar.addEventListener("click", () => { bloco.oculto = false; renderizar(); });
+      item.append(tipo, trecho, mostrar);
+      caixaOcultos.appendChild(item);
+    });
+  }
+}
+
+function cartaoBloco(bloco) {
+  const cartao = document.createElement("article");
+  cartao.className = "bloco";
+  cartao.dataset.tipo = bloco.tipo;
+  cartao.dataset.id = bloco.id;
+
+  const cabeca = document.createElement("div");
+  cabeca.className = "cabeca";
+  const tipo = document.createElement("span");
+  tipo.className = "tipo";
+  tipo.textContent = rotulosTipo[bloco.tipo] || bloco.tipo;
+  const acoes = document.createElement("span");
+  acoes.className = "acoes";
+  const btn = (texto, titulo, fn) => {
+    const b = document.createElement("button");
+    b.textContent = texto; b.title = titulo;
+    b.addEventListener("click", fn);
+    return b;
+  };
+  acoes.append(
+    btn("↑", "Mover para cima", () => mover(bloco, -1)),
+    btn("↓", "Mover para baixo", () => mover(bloco, 1)),
+    btn("ocultar", "Ocultar este bloco", () => { bloco.oculto = true; renderizar(); })
+  );
+  cabeca.append(tipo, acoes);
+  cartao.appendChild(cabeca);
+
+  const conteudo = document.createElement("div");
+  conteudo.className = "conteudo";
+  if (bloco.tipo === "foto" && bloco.url) {
+    const img = document.createElement("img");
+    img.src = bloco.url;
+    img.alt = bloco.conteudo || "foto";
+    img.loading = "lazy";
+    img.addEventListener("error", () => {
+      img.replaceWith(document.createTextNode("🖼 " + (bloco.conteudo || bloco.url)));
+    });
+    conteudo.appendChild(img);
+  } else if (bloco.tipo === "acao") {
+    if (bloco.url) {
+      const a = document.createElement("a");
+      a.className = "botao-acao";
+      a.href = bloco.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = bloco.conteudo;
+      conteudo.appendChild(a);
+    } else conteudo.textContent = bloco.conteudo;
+  } else if (bloco.tipo === "link" && bloco.url) {
+    const a = document.createElement("a");
+    a.href = bloco.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.textContent = bloco.conteudo || bloco.url;
+    conteudo.appendChild(a);
+  } else {
+    conteudo.textContent = bloco.conteudo;
+  }
+  cartao.appendChild(conteudo);
+
+  /* arrastar para reordenar (mouse); ↑/↓ cobre toque e teclado */
+  cartao.draggable = true;
+  cartao.addEventListener("dragstart", (e) => {
+    cartao.classList.add("arrastando");
+    e.dataTransfer.setData("text/plain", bloco.id);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  cartao.addEventListener("dragend", () => cartao.classList.remove("arrastando"));
+  cartao.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    const arrastado = document.querySelector(".bloco.arrastando");
+    if (!arrastado || arrastado === cartao) return;
+    const caixa = $("blocos");
+    const depois = (e.clientY - cartao.getBoundingClientRect().top) >
+      cartao.offsetHeight / 2;
+    caixa.insertBefore(arrastado, depois ? cartao.nextSibling : cartao);
+  });
+  cartao.addEventListener("drop", (e) => {
+    e.preventDefault();
+    /* a ordem visual vira a ordem do estado */
+    const idsVisiveis = [...document.querySelectorAll("#blocos .bloco")]
+      .map(el => el.dataset.id);
+    const porId = Object.fromEntries(estado.blocos.map(b => [b.id, b]));
+    const ocultos = estado.blocos.filter(b => b.oculto);
+    estado.blocos = idsVisiveis.map(id => porId[id]).concat(ocultos);
+    renderizar();
+    status("Ordem ajustada. “Salvar esta disposição” guarda assim para as próximas páginas deste tipo.");
+  });
+  return cartao;
+}
+
+function mover(bloco, direcao) {
+  const visiveis = estado.blocos.filter(b => !b.oculto);
+  const i = visiveis.indexOf(bloco);
+  const j = i + direcao;
+  if (j < 0 || j >= visiveis.length) return;
+  [visiveis[i], visiveis[j]] = [visiveis[j], visiveis[i]];
+  estado.blocos = visiveis.concat(estado.blocos.filter(b => b.oculto));
+  renderizar();
+}
+
+/* ---------- reorganizar: presets e instrução ---------- */
+async function reorganizar(argumentos) {
+  if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
+  await comErro(async () => {
+    const r = await ferramenta("reorganizar", argumentos);
+    await sincronizarBlocos();
+    status(r.feito + " — " + r.blocos_visiveis.length + " visíveis, " +
+      r.blocos_ocultos + " ocultos.");
+  });
+}
+document.querySelectorAll("[data-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => reorganizar({preset: btn.dataset.preset}));
+});
+$("btn-instrucao").addEventListener("click", () => {
+  const instrucao = $("instrucao").value.trim();
+  if (!instrucao) { mostrarErro("⚠ Escreva a instrução (ex.: “preço primeiro”)."); return; }
+  reorganizar({instrucao: instrucao});
+});
+$("instrucao").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("btn-instrucao").click();
+});
+
+/* ---------- salvar disposição ---------- */
+$("btn-salvar").addEventListener("click", async () => {
+  if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
+  await comErro(async () => {
+    /* A disposição salva é por tipo de bloco: a ordem dos tipos na tela
+       e os tipos que estão totalmente ocultos. */
+    const ordem = [];
+    estado.blocos.forEach(b => { if (!ordem.includes(b.tipo)) ordem.push(b.tipo); });
+    const ocultos = [...new Set(estado.blocos.filter(b => b.oculto).map(b => b.tipo))]
+      .filter(tipo => estado.blocos.filter(b => b.tipo === tipo).every(b => b.oculto));
+    const r = await ferramenta("definir_disposicao", {
+      tipo_pagina: estado.pagina.tipo_pagina, ordem: ordem, ocultos: ocultos
+    });
+    status("Disposição salva para páginas do tipo “" + r.tipo_pagina +
+      "” — as próximas já abrem assim.");
+    mensagem("ia", "Guardei sua disposição para páginas do tipo " + r.tipo_pagina + ".");
+  });
+});
+
+/* ---------- ver original ---------- */
+$("btn-original").addEventListener("click", async () => {
+  if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
+  if (estado.originalAberto) {
+    estado.originalAberto = false;
+    $("original").style.display = "none";
+    $("btn-original").textContent = "Ver original";
+    return;
+  }
+  await comErro(async () => {
+    const r = await ferramenta("ver_original", {});
+    $("iframe-original").srcdoc = r.html_original;
+    $("original").style.display = "block";
+    $("btn-original").textContent = "Esconder original";
+    estado.originalAberto = true;
+  });
+});
+
+/* ---------- barra do chat simulado ---------- */
+function enviarChat() {
+  const texto = $("entrada-chat").value.trim();
+  if (!texto) return;
+  $("entrada-chat").value = "";
+  mensagem("usuario", texto);
+  const achou = texto.match(/https?:\/\/\S+|[\w-]+(\.[\w-]+)+(\/\S*)?/);
+  if (achou) {
+    let url = achou[0];
+    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+    $("url").value = url;
+    abrir({url: url}, true);
+  } else if (/abr|visualiz|mostra/i.test(texto)) {
+    abrirModal();
+    mensagem("ia", "Abri o visualizador — cole a URL ou escolha um exemplo.");
+  } else {
+    mensagem("ia", "Sou a conversa simulada desta demo. Cole uma URL aqui ou " +
+      "peça “abre o visualizador” que eu mostro a página desmontada em blocos.");
+  }
+}
+$("btn-chat").addEventListener("click", enviarChat);
+$("entrada-chat").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") enviarChat();
+});
+
+/* ---------- início: handshake MCP de verdade ---------- */
+(async () => {
+  mensagem("ia", "Oi! Eu sou o chat simulado. O visualizador que abre sobre " +
+    "esta conversa é de verdade: ele fala MCP com o servidor recompor " +
+    "rodando neste binário.");
+  try {
+    const init = await rpc("initialize", {
+      protocolVersion: "2024-11-05", capabilities: {},
+      clientInfo: {name: "recompor-ui", version: "0.2.0"}
+    });
+    await fetch("/mcp", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"})});
+    const perm = await ferramenta("permissao_ia", {acao: "consultar"});
+    estado.permissao = !!perm.permissao_ia;
+    pintarPermissao();
+    mensagem("ia", "Conectado ao " + init.serverInfo.name + " " + init.serverInfo.version +
+      " via MCP. Cole uma URL aqui embaixo — ou abra o visualizador e use um exemplo.");
+    abrirModal();
+  } catch (e) {
+    mensagem("ia", "⚠ Não consegui falar com o servidor MCP: " + e.message);
+  }
+})();
+</script>
+</body>
+</html>
