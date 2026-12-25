@@ -229,6 +229,13 @@ func AplicarInstrucao(p *Pagina, instrucao string) (string, error) {
 		"'esconde comentários', 'preço primeiro', 'mostra avaliações')", instrucao)
 }
 
+// TiposCitados devolve os tipos de bloco citados numa instrução em
+// pt-BR ("destaca o preço" -> [preco]). Exportado para a camada de
+// transformação da cena reusar o mesmo vocabulário do usuário.
+func TiposCitados(texto string) []Tipo {
+	return tiposCitados(strings.ToLower(texto))
+}
+
 func tiposCitados(texto string) []Tipo {
 	var citados []Tipo
 	vistos := map[Tipo]bool{}

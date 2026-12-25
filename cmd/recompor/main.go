@@ -53,7 +53,7 @@ func main() {
 			Handler:           webui.Handler(servidor),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		fmt.Fprintln(os.Stderr, "recompor 0.3.0 camada visual em http://localhost"+
+		fmt.Fprintln(os.Stderr, "recompor 0.4.0 camada visual em http://localhost"+
 			*enderecoHTTP+" (MCP em POST /mcp; disposições em "+sessao.Arquivo()+")")
 		if err := servidorHTTP.ListenAndServe(); err != nil {
 			fmt.Fprintln(os.Stderr, "recompor:", err)
@@ -63,7 +63,7 @@ func main() {
 	}
 
 	// Logs vão para stderr: stdout é o canal do protocolo MCP.
-	fmt.Fprintln(os.Stderr, "recompor 0.3.0 ouvindo em stdio (disposições em",
+	fmt.Fprintln(os.Stderr, "recompor 0.4.0 ouvindo em stdio (disposições em",
 		sessao.Arquivo()+")")
 	if err := servidor.Servir(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "recompor:", err)

@@ -99,6 +99,9 @@
     color:var(--muted);font-size:.88rem;margin:.3rem 0}
   #ocultos .item .trecho{flex:1;min-width:0;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
+  #engine{display:none;margin:.8rem 0}
+  #engine img{width:100%;height:auto;border:1px solid var(--borda);
+    border-radius:10px;background:#0d1117;display:block}
   #original{display:none;margin:.8rem 0}
   #original iframe{width:100%;height:55vh;border:1px solid var(--borda);
     border-radius:10px;background:#fff}
@@ -187,13 +190,24 @@
       </div>
       <div class="linha">
         <input id="instrucao" type="text"
-          placeholder="Peça em português: “preço primeiro”, “esconde comentários”…">
+          placeholder="Peça em português: “destaca o preço”, “preço primeiro”, “esconde comentários”…">
         <button id="btn-instrucao">Reorganizar</button>
       </div>
       <div class="linha">
         <button id="btn-salvar">Salvar esta disposição</button>
-        <button id="btn-original">Ver original</button>
+        <button id="btn-engine" title="Cena desenhada pela engine própria (SVG gerado em Go, sem HTML/CSS/JS)">Engine</button>
+        <button id="btn-abrir-original" title="Abre o site no navegador padrão da máquina, fora do recompor">Abrir original ↗</button>
+        <button id="btn-original">Ver HTML original</button>
         <span class="rotulo-linha" id="contador-ocultos"></span>
+      </div>
+
+      <div id="engine">
+        <div class="rotulo-linha" style="margin-bottom:.4rem">
+          Cena da engine própria — SVG gerado em Go a partir da IR e dos
+          frames, sem HTML/CSS/JS. Depois de uma transformação pedida no
+          chat, a animação (SMIL) mostra o que a IA entendeu:
+        </div>
+        <img id="img-engine" alt="Cena desenhada pela engine do recompor">
       </div>
 
       <div id="original">
@@ -239,7 +253,8 @@ const estado = {
   blocos: [],          // todos os blocos, na ordem atual (visíveis e ocultos)
   pagina: null,        // {url, titulo, tipo_pagina, rastreadores_removidos}
   permissao: true,
-  originalAberto: false
+  originalAberto: false,
+  engineAberta: false
 };
 const $ = (id) => document.getElementById(id);
 const rotulosTipo = {titulo:"título", preco:"preço", foto:"foto", avaliacao:"avaliação",
@@ -336,7 +351,8 @@ async function abrir(argumentos, descricaoChat) {
     estado.pagina = r;
     estado.originalAberto = false;
     $("original").style.display = "none";
-    $("btn-original").textContent = "Ver original";
+    $("btn-original").textContent = "Ver HTML original";
+    if (estado.engineAberta) atualizarEngine(false);
     await sincronizarBlocos();
     const ocultos = estado.blocos.filter(b => b.oculto).length;
     let resumo = "Abri “" + (r.titulo || r.url) + "” (" + r.tipo_pagina + "): " +
@@ -573,10 +589,13 @@ function mover(bloco, direcao) {
 async function reorganizar(argumentos) {
   if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
   await comErro(async () => {
-    const r = await ferramenta("reorganizar", argumentos);
+    const r = await ferramenta("transformar", argumentos);
     await sincronizarBlocos();
+    const transicoes = (r.plano_animacao && r.plano_animacao.transicoes || []).length;
     status(r.feito + " — " + r.blocos_visiveis.length + " visíveis, " +
-      r.blocos_ocultos + " ocultos.");
+      r.blocos_ocultos + " ocultos" +
+      (transicoes ? " · animação: " + transicoes + " elemento(s) se moveram" : "") + ".");
+    if (estado.engineAberta) atualizarEngine(true);
   });
 }
 document.querySelectorAll("[data-preset]").forEach((btn) => {
@@ -616,15 +635,40 @@ $("btn-original").addEventListener("click", async () => {
   if (estado.originalAberto) {
     estado.originalAberto = false;
     $("original").style.display = "none";
-    $("btn-original").textContent = "Ver original";
+    $("btn-original").textContent = "Ver HTML original";
+    if (estado.engineAberta) atualizarEngine(false);
     return;
   }
   await comErro(async () => {
     const r = await ferramenta("ver_original", {});
     $("iframe-original").srcdoc = r.html_original;
     $("original").style.display = "block";
-    $("btn-original").textContent = "Esconder original";
+    $("btn-original").textContent = "Esconder HTML original";
     estado.originalAberto = true;
+  });
+});
+
+/* ---------- engine: cena SVG desenhada sem HTML/CSS/JS ---------- */
+function atualizarEngine(animado) {
+  /* cache-buster: cada transformação gera uma cena nova */
+  $("img-engine").src = "/cena.svg" + (animado ? "?animado=1" : "") +
+    (animado ? "&" : "?") + "t=" + Date.now();
+}
+$("btn-engine").addEventListener("click", () => {
+  if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
+  estado.engineAberta = !estado.engineAberta;
+  $("engine").style.display = estado.engineAberta ? "block" : "none";
+  $("btn-engine").textContent = estado.engineAberta ? "Esconder engine" : "Engine";
+  if (estado.engineAberta) atualizarEngine(false);
+});
+
+/* ---------- abrir original no navegador padrão ---------- */
+$("btn-abrir-original").addEventListener("click", async () => {
+  if (!estado.pagina) { mostrarErro("⚠ Abra uma página primeiro."); return; }
+  await comErro(async () => {
+    const r = await ferramenta("abrir_original", {});
+    status("Original aberto no navegador padrão: " + r.url);
+    mensagem("ia", "Abri o site original no seu navegador padrão — o recompor continua aqui com a estrutura.");
   });
 });
 
@@ -661,7 +705,7 @@ $("entrada-chat").addEventListener("keydown", (e) => {
   try {
     const init = await rpc("initialize", {
       protocolVersion: "2024-11-05", capabilities: {},
-      clientInfo: {name: "recompor-ui", version: "0.2.0"}
+      clientInfo: {name: "recompor-ui", version: "0.4.0"}
     });
     await fetch("/mcp", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"})});

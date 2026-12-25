@@ -45,8 +45,8 @@ func TestHTTPInitializeToolsListPing(t *testing.T) {
 
 	rec = postMCP(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	tools := decodificarResposta(t, rec)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 6 {
-		t.Errorf("tools/list deveria ter 6 ferramentas, veio %d", len(tools))
+	if len(tools) != 9 {
+		t.Errorf("tools/list deveria ter 9 ferramentas, veio %d", len(tools))
 	}
 
 	rec = postMCP(t, s, `{"jsonrpc":"2.0","id":3,"method":"ping"}`)

@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/informeai/recompor/internal/blocos"
+	"github.com/informeai/recompor/internal/cena"
 	"github.com/informeai/recompor/internal/estado"
+	"github.com/informeai/recompor/internal/ir"
 	"github.com/informeai/recompor/internal/render"
 )
 
@@ -47,6 +49,13 @@ type Servidor struct {
 	// usuário força). Pode ser nil/indisponível: aí abrir_url devolve o
 	// HTML estático com aviso honesto, nunca finge que renderizou.
 	Renderizador RenderizadorJS
+	// AbrirOriginal abre a URL no navegador padrão da máquina
+	// (ferramenta abrir_original). Injetável para testes; nil usa o
+	// comando do sistema (xdg-open/open/rundll32).
+	AbrirOriginal AbrirNavegador
+	// cena guarda a disposição visual e a última cena calculada —
+	// o "antes" do próximo plano de animação.
+	cena estadoCena
 	// mu serializa o tratamento das requisições: a sessão guarda uma
 	// página aberta por vez, e o transporte HTTP pode receber chamadas
 	// concorrentes (no stdio elas já chegam uma a uma).
@@ -191,14 +200,18 @@ func (s *Servidor) tratar(req requisicao) (resposta, bool) {
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{
 				"name":    "recompor",
-				"version": "0.3.0",
+				"version": "0.4.0",
 			},
 			"instructions": "Visualizador recompositor: abre páginas da web e as " +
 				"devolve desmontadas em blocos semânticos agrupados (título, preço, " +
 				"foto, avaliação, texto, ações), com propaganda oculta. O usuário " +
 				"define a disposição; use reorganizar e definir_disposicao para " +
-				"respeitar as regras dele, e ver_original quando ele quiser a " +
-				"página como o site a fez.",
+				"respeitar as regras dele. A engine própria desenha a cena sem " +
+				"HTML/CSS/JS: cena devolve a IR (elementos com contexto e verbos) " +
+				"+ frames + SVG, e transformar aceita intenções do chat " +
+				"('destaca o preço') devolvendo o plano de animação da mudança. " +
+				"Se o usuário quiser o site como ele é, abrir_original abre no " +
+				"navegador padrão da máquina, fora do recompor.",
 		})
 	case "ping":
 		return ok(map[string]any{})
@@ -242,6 +255,9 @@ func erroFerramenta(formato string, args ...any) map[string]any {
 func definicoesFerramentas() []map[string]any {
 	texto := func(descricao string) map[string]any {
 		return map[string]any{"type": "string", "description": descricao}
+	}
+	numero := func(descricao string) map[string]any {
+		return map[string]any{"type": "number", "description": descricao}
 	}
 	booleano := func(descricao string) map[string]any {
 		return map[string]any{"type": "boolean", "description": descricao}
@@ -315,9 +331,48 @@ func definicoesFerramentas() []map[string]any {
 		},
 		{
 			"name": "ver_original",
-			"description": "Devolve a URL e o HTML original da página aberta, do " +
-				"jeito que o site a fez — nada fica escondido do usuário sem " +
-				"ele poder conferir.",
+			"description": "Devolve a URL e o HTML original da página aberta, " +
+				"para inspeção — nada fica escondido do usuário sem ele poder " +
+				"conferir. Para ver o site como ele é, o caminho de produto é " +
+				"abrir_original (navegador padrão da máquina).",
+			"inputSchema": objeto(map[string]any{}),
+		},
+		{
+			"name": "cena",
+			"description": "Devolve a cena atual da engine própria: a IR " +
+				"(recompor/ir@1 — elementos tipados com contexto, ex. preço com " +
+				"valor/moeda, e ações possíveis como verbos), os frames calculados " +
+				"(posição/tamanho/escala/opacidade por elemento visível) e, com " +
+				"incluir_svg, o SVG desenhado pela engine — sem HTML/CSS/JS. " +
+				"largura/altura são a área alvo da cena.",
+			"inputSchema": objeto(map[string]any{
+				"largura":     numero("largura alvo da cena em px (padrão 800)"),
+				"altura":      numero("altura mínima alvo da cena em px"),
+				"incluir_svg": booleano("incluir o SVG da cena gerado pela engine"),
+			}),
+		},
+		{
+			"name": "transformar",
+			"description": "Aplica uma intenção do chat sobre a cena e devolve o " +
+				"plano de animação antes → depois (mover/crescer/aparecer/sumir " +
+				"por elemento, com duração e easing), a cena nova e o SVG animado " +
+				"(SMIL gerado pela engine). É o modelo sem mouse/clique: a conversa " +
+				"pede sobre significados — 'destaca o preço', 'expande o texto', " +
+				"'esconde comentários', 'preço primeiro' — e a animação mostra o " +
+				"que a IA entendeu. Também aceita preset.",
+			"inputSchema": objeto(map[string]any{
+				"preset":      texto("essencial | compra | leitura | completo"),
+				"instrucao":   texto("intenção em linguagem natural (pt-BR)"),
+				"largura":     numero("largura alvo da cena em px (padrão: a última usada ou 800)"),
+				"incluir_svg": booleano("incluir o SVG animado (padrão: true)"),
+			}),
+		},
+		{
+			"name": "abrir_original",
+			"description": "Abre a URL da página atual no navegador padrão da " +
+				"máquina, fora do recompor. É o caminho de produto para ver o " +
+				"site como ele é; o recompor mostra a disposição da estrutura. " +
+				"Só http/https e respeita a permissão da IA pausada.",
 			"inputSchema": objeto(map[string]any{}),
 		},
 		{
@@ -380,6 +435,30 @@ func (s *Servidor) chamarFerramenta(nome string, argumentos json.RawMessage) map
 			return erroFerramenta("%v", err)
 		}
 		return s.definirDisposicao(args.TipoPagina, args.Preset, args.Ordem, args.Ocultos)
+	case "cena":
+		var args struct {
+			Largura    float64 `json:"largura"`
+			Altura     float64 `json:"altura"`
+			IncluirSVG bool    `json:"incluir_svg"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.ferramentaCena(args.Largura, args.Altura, args.IncluirSVG)
+	case "transformar":
+		var args struct {
+			Preset     string  `json:"preset"`
+			Instrucao  string  `json:"instrucao"`
+			Largura    float64 `json:"largura"`
+			IncluirSVG *bool   `json:"incluir_svg"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		incluirSVG := args.IncluirSVG == nil || *args.IncluirSVG
+		return s.transformar(args.Preset, args.Instrucao, args.Largura, incluirSVG)
+	case "abrir_original":
+		return s.abrirOriginal()
 	case "ver_original":
 		return s.verOriginal()
 	case "permissao_ia":
@@ -479,6 +558,11 @@ func (s *Servidor) abrirURL(url, htmlFonte string, renderizarJS *bool) map[strin
 
 func (s *Servidor) entregarPagina(pagina *blocos.Pagina, origem, aviso string) map[string]any {
 	pagina.OrigemHTML = origem
+	// Página nova, cena nova: destaque/expandidos da anterior não
+	// vazam para esta.
+	s.cena.disposicao = cena.Disposicao{}
+	s.cena.ultima = nil
+	s.cena.ultimoPlano = nil
 	aplicado := s.Sessao.Abrir(pagina)
 	resultado := map[string]any{
 		"url":                    pagina.URL,
@@ -525,6 +609,7 @@ func (s *Servidor) reorganizar(preset, instrucao string) map[string]any {
 	if erro != nil {
 		return erro
 	}
+	antes := s.calcularCena(ir.DePagina(pagina), 0, 0)
 	var feito string
 	switch {
 	case preset != "":
@@ -541,8 +626,12 @@ func (s *Servidor) reorganizar(preset, instrucao string) map[string]any {
 	default:
 		return erroFerramenta("informe 'preset' ou 'instrucao'")
 	}
+	depois := cena.Calcular(ir.DePagina(pagina), s.cena.disposicao, s.cena.largura, s.cena.altura)
+	s.cena.ultima = depois
+	s.cena.ultimoPlano = cena.Planejar(antes, depois)
 	return resultadoFerramenta(map[string]any{
 		"feito":           feito,
+		"plano_animacao":  s.cena.ultimoPlano,
 		"blocos_visiveis": pagina.Visiveis(),
 		"blocos_ocultos":  len(pagina.Blocos) - len(pagina.Visiveis()),
 	})
