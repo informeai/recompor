@@ -1,0 +1,14 @@
+# Binários e artefatos de build
+/recompor
+*.exe
+*.test
+*.out
+
+# Estado local do usuário (disposições salvas)
+/recompositor-disposicoes.json
+disposicoes.json
+
+# Editores / SO
+.DS_Store
+.idea/
+.vscode/

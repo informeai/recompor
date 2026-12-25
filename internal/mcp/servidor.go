@@ -1,0 +1,535 @@
+// Package mcp implementa o servidor MCP (Model Context Protocol) do
+// recompositor sobre stdio, com JSON-RPC 2.0 delimitado por linhas —
+// o transporte que os apps de chat usam para conectar servidores locais.
+//
+// Este é o "cérebro" do produto: qualquer chat que fala MCP conecta e
+// ganha as ferramentas de abrir, desmontar e reorganizar páginas. A
+// interface visual (o modal) é uma camada posterior; onde ela não
+// existir, o fallback é o texto estruturado que estas ferramentas
+// devolvem.
+package mcp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/informeai/recompor/internal/blocos"
+	"github.com/informeai/recompor/internal/estado"
+)
+
+// VersaoProtocolo é a versão do MCP que este servidor declara.
+const VersaoProtocolo = "2024-11-05"
+
+// BuscarPagina busca o HTML de uma URL. Injetável para testes.
+type BuscarPagina func(url string) (html string, urlFinal string, err error)
+
+// Servidor é o servidor MCP do recompositor.
+type Servidor struct {
+	Sessao *estado.Sessao
+	Buscar BuscarPagina
+}
+
+// Novo cria um servidor com o buscador HTTP padrão.
+func Novo(sessao *estado.Sessao) *Servidor {
+	return &Servidor{Sessao: sessao, Buscar: buscarHTTP}
+}
+
+func buscarHTTP(url string) (string, string, error) {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return "", "", fmt.Errorf("URL precisa começar com http:// ou https://: %q", url)
+	}
+	cliente := &http.Client{Timeout: 20 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "recompor/0.1 (+https://github.com/informeai/recompor)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	resp, err := cliente.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("buscar página: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("a página respondeu %s", resp.Status)
+	}
+	// Limite de 4 MiB: página maior que isso é cortada, não trava o chat.
+	corpo, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", "", fmt.Errorf("ler página: %w", err)
+	}
+	return string(corpo), resp.Request.URL.String(), nil
+}
+
+// --- JSON-RPC 2.0 -----------------------------------------------------------
+
+type requisicao struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Metodo  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type resposta struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *erroRPC        `json:"error,omitempty"`
+}
+
+type erroRPC struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// Servir lê requisições JSON-RPC de entrada (uma por linha) e escreve as
+// respostas em saída, até a entrada fechar. Notificações (sem id) não
+// recebem resposta, conforme o protocolo.
+func (s *Servidor) Servir(entrada io.Reader, saida io.Writer) error {
+	leitor := bufio.NewScanner(entrada)
+	leitor.Buffer(make([]byte, 64*1024), 16<<20)
+	escritor := bufio.NewWriter(saida)
+	defer escritor.Flush()
+
+	for leitor.Scan() {
+		linha := strings.TrimSpace(leitor.Text())
+		if linha == "" {
+			continue
+		}
+		var req requisicao
+		if err := json.Unmarshal([]byte(linha), &req); err != nil {
+			s.escrever(escritor, resposta{
+				JSONRPC: "2.0",
+				Error:   &erroRPC{Code: -32700, Message: "JSON inválido: " + err.Error()},
+			})
+			continue
+		}
+		resp, responder := s.tratar(req)
+		if responder {
+			s.escrever(escritor, resp)
+		}
+	}
+	return leitor.Err()
+}
+
+func (s *Servidor) escrever(w *bufio.Writer, resp resposta) {
+	dados, _ := json.Marshal(resp)
+	w.Write(dados)
+	w.WriteByte('\n')
+	w.Flush()
+}
+
+func (s *Servidor) tratar(req requisicao) (resposta, bool) {
+	notificacao := len(req.ID) == 0
+	ok := func(result any) (resposta, bool) {
+		return resposta{JSONRPC: "2.0", ID: req.ID, Result: result}, !notificacao
+	}
+	erro := func(code int, msg string) (resposta, bool) {
+		return resposta{JSONRPC: "2.0", ID: req.ID,
+			Error: &erroRPC{Code: code, Message: msg}}, !notificacao
+	}
+
+	switch req.Metodo {
+	case "initialize":
+		return ok(map[string]any{
+			"protocolVersion": VersaoProtocolo,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{
+				"name":    "recompor",
+				"version": "0.1.0",
+			},
+			"instructions": "Visualizador recompositor: abre páginas da web e as " +
+				"devolve desmontadas em blocos semânticos agrupados (título, preço, " +
+				"foto, avaliação, texto, ações), com propaganda oculta. O usuário " +
+				"define a disposição; use reorganizar e definir_disposicao para " +
+				"respeitar as regras dele, e ver_original quando ele quiser a " +
+				"página como o site a fez.",
+		})
+	case "ping":
+		return ok(map[string]any{})
+	case "tools/list":
+		return ok(map[string]any{"tools": definicoesFerramentas()})
+	case "tools/call":
+		var params struct {
+			Nome       string          `json:"name"`
+			Argumentos json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return erro(-32602, "parâmetros inválidos: "+err.Error())
+		}
+		return ok(s.chamarFerramenta(params.Nome, params.Argumentos))
+	default:
+		if strings.HasPrefix(req.Metodo, "notifications/") {
+			return resposta{}, false
+		}
+		return erro(-32601, "método não encontrado: "+req.Metodo)
+	}
+}
+
+// resultadoFerramenta monta o retorno padrão de uma ferramenta MCP:
+// conteúdo textual (JSON estruturado) e, quando for o caso, isError.
+func resultadoFerramenta(valor any) map[string]any {
+	dados, _ := json.MarshalIndent(valor, "", "  ")
+	return map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(dados)}},
+	}
+}
+
+func erroFerramenta(formato string, args ...any) map[string]any {
+	return map[string]any{
+		"content": []map[string]any{
+			{"type": "text", "text": fmt.Sprintf(formato, args...)},
+		},
+		"isError": true,
+	}
+}
+
+func definicoesFerramentas() []map[string]any {
+	texto := func(descricao string) map[string]any {
+		return map[string]any{"type": "string", "description": descricao}
+	}
+	booleano := func(descricao string) map[string]any {
+		return map[string]any{"type": "boolean", "description": descricao}
+	}
+	listaTexto := func(descricao string) map[string]any {
+		return map[string]any{
+			"type": "array", "items": map[string]any{"type": "string"},
+			"description": descricao,
+		}
+	}
+	objeto := func(props map[string]any, obrigatorios ...string) map[string]any {
+		schema := map[string]any{"type": "object", "properties": props}
+		if len(obrigatorios) > 0 {
+			schema["required"] = obrigatorios
+		}
+		return schema
+	}
+	return []map[string]any{
+		{
+			"name": "abrir_url",
+			"description": "Abre uma página da web e a devolve desmontada em blocos " +
+				"semânticos agrupados (título, preço, foto, avaliação, texto, ações, " +
+				"formulário, comentários), com propaganda e rastreadores ocultos. " +
+				"Aplica automaticamente a disposição que o usuário salvou para " +
+				"aquele tipo de página (loja/notícia/vaga/genérico).",
+			"inputSchema": objeto(map[string]any{
+				"url":  texto("URL da página (http/https)"),
+				"html": texto("HTML já obtido, alternativa a buscar a URL (útil offline/testes)"),
+			}),
+		},
+		{
+			"name": "listar_blocos",
+			"description": "Lista os blocos da página aberta, na disposição atual. " +
+				"Por padrão só os visíveis; incluir_ocultos mostra também o que " +
+				"está escondido (inclusive propaganda), para transparência.",
+			"inputSchema": objeto(map[string]any{
+				"incluir_ocultos": booleano("incluir blocos ocultos na listagem"),
+			}),
+		},
+		{
+			"name": "reorganizar",
+			"description": "Reorganiza os blocos da página aberta: por preset " +
+				"(essencial, compra, leitura, completo) ou por instrução simples " +
+				"em pt-BR ('só o essencial', 'esconde comentários', 'preço " +
+				"primeiro', 'mostra avaliações').",
+			"inputSchema": objeto(map[string]any{
+				"preset":    texto("essencial | compra | leitura | completo"),
+				"instrucao": texto("instrução em linguagem natural (pt-BR)"),
+			}),
+		},
+		{
+			"name": "definir_disposicao",
+			"description": "Salva a disposição preferida do usuário para um tipo de " +
+				"página (loja, notícia, vaga, genérico), persistida em arquivo " +
+				"local. Sem preset/ordem/ocultos, salva a disposição atual da " +
+				"página aberta. Vale para as próximas páginas daquele tipo.",
+			"inputSchema": objeto(map[string]any{
+				"tipo_pagina": texto("loja | noticia | vaga | generico (padrão: tipo da página aberta)"),
+				"preset":      texto("preset a salvar: essencial | compra | leitura | completo"),
+				"ordem":       listaTexto("ordem dos tipos de bloco, ex.: [\"preco\",\"foto\",\"titulo\"]"),
+				"ocultos":     listaTexto("tipos de bloco a esconder, ex.: [\"comentario\",\"propaganda\"]"),
+			}),
+		},
+		{
+			"name": "ver_original",
+			"description": "Devolve a URL e o HTML original da página aberta, do " +
+				"jeito que o site a fez — nada fica escondido do usuário sem " +
+				"ele poder conferir.",
+			"inputSchema": objeto(map[string]any{}),
+		},
+		{
+			"name": "permissao_ia",
+			"description": "Consulta, pausa ou retoma a permissão da IA de ver e " +
+				"agir sobre as páginas. Pausada, nenhuma ferramenta de conteúdo " +
+				"funciona até o usuário retomar.",
+			"inputSchema": objeto(map[string]any{
+				"acao": texto("consultar | pausar | retomar"),
+			}, "acao"),
+		},
+	}
+}
+
+func (s *Servidor) chamarFerramenta(nome string, argumentos json.RawMessage) map[string]any {
+	// A permissão é do usuário e é visível: pausada, a IA não vê página
+	// nenhuma. Só a própria ferramenta de permissão continua acessível,
+	// para o usuário poder retomar.
+	if nome != "permissao_ia" && !s.Sessao.PermissaoIA {
+		return erroFerramenta("permissão da IA pausada pelo usuário: " +
+			"nenhuma página pode ser aberta ou lida até ele retomar (permissao_ia: retomar)")
+	}
+
+	switch nome {
+	case "abrir_url":
+		var args struct {
+			URL  string `json:"url"`
+			HTML string `json:"html"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.abrirURL(args.URL, args.HTML)
+	case "listar_blocos":
+		var args struct {
+			IncluirOcultos bool `json:"incluir_ocultos"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.listarBlocos(args.IncluirOcultos)
+	case "reorganizar":
+		var args struct {
+			Preset    string `json:"preset"`
+			Instrucao string `json:"instrucao"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.reorganizar(args.Preset, args.Instrucao)
+	case "definir_disposicao":
+		var args struct {
+			TipoPagina string   `json:"tipo_pagina"`
+			Preset     string   `json:"preset"`
+			Ordem      []string `json:"ordem"`
+			Ocultos    []string `json:"ocultos"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.definirDisposicao(args.TipoPagina, args.Preset, args.Ordem, args.Ocultos)
+	case "ver_original":
+		return s.verOriginal()
+	case "permissao_ia":
+		var args struct {
+			Acao string `json:"acao"`
+		}
+		if err := decodificar(argumentos, &args); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		return s.permissaoIA(args.Acao)
+	default:
+		return erroFerramenta("ferramenta desconhecida: %q", nome)
+	}
+}
+
+func decodificar(bruto json.RawMessage, destino any) error {
+	if len(bruto) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(bruto, destino); err != nil {
+		return fmt.Errorf("argumentos inválidos: %w", err)
+	}
+	return nil
+}
+
+func (s *Servidor) abrirURL(url, htmlFonte string) map[string]any {
+	if htmlFonte == "" {
+		if url == "" {
+			return erroFerramenta("informe 'url' (ou 'html' já obtido)")
+		}
+		buscado, urlFinal, err := s.Buscar(url)
+		if err != nil {
+			return erroFerramenta("%v", err)
+		}
+		htmlFonte, url = buscado, urlFinal
+	}
+	pagina := blocos.Extrair(htmlFonte, url)
+	aplicado := s.Sessao.Abrir(pagina)
+	return resultadoFerramenta(map[string]any{
+		"url":                    pagina.URL,
+		"titulo":                 pagina.Titulo,
+		"tipo_pagina":            pagina.TipoPagina,
+		"rastreadores_removidos": pagina.Rastreadores,
+		"disposicao_aplicada":    aplicado,
+		"blocos_visiveis":        pagina.Visiveis(),
+		"blocos_ocultos":         len(pagina.Blocos) - len(pagina.Visiveis()),
+	})
+}
+
+func (s *Servidor) paginaAberta() (*blocos.Pagina, map[string]any) {
+	if s.Sessao.Pagina == nil {
+		return nil, erroFerramenta("nenhuma página aberta: use abrir_url primeiro")
+	}
+	return s.Sessao.Pagina, nil
+}
+
+func (s *Servidor) listarBlocos(incluirOcultos bool) map[string]any {
+	pagina, erro := s.paginaAberta()
+	if erro != nil {
+		return erro
+	}
+	lista := pagina.Visiveis()
+	if incluirOcultos {
+		lista = pagina.Blocos
+	}
+	return resultadoFerramenta(map[string]any{
+		"url":         pagina.URL,
+		"tipo_pagina": pagina.TipoPagina,
+		"blocos":      lista,
+	})
+}
+
+func (s *Servidor) reorganizar(preset, instrucao string) map[string]any {
+	pagina, erro := s.paginaAberta()
+	if erro != nil {
+		return erro
+	}
+	var feito string
+	switch {
+	case preset != "":
+		if err := blocos.AplicarPreset(pagina, preset); err != nil {
+			return erroFerramenta("%v", err)
+		}
+		feito = "disposição '" + strings.ToLower(preset) + "' aplicada"
+	case instrucao != "":
+		descricao, err := blocos.AplicarInstrucao(pagina, instrucao)
+		if err != nil {
+			return erroFerramenta("%v", err)
+		}
+		feito = descricao
+	default:
+		return erroFerramenta("informe 'preset' ou 'instrucao'")
+	}
+	return resultadoFerramenta(map[string]any{
+		"feito":           feito,
+		"blocos_visiveis": pagina.Visiveis(),
+		"blocos_ocultos":  len(pagina.Blocos) - len(pagina.Visiveis()),
+	})
+}
+
+func (s *Servidor) definirDisposicao(tipoPagina, preset string, ordem, ocultos []string) map[string]any {
+	tipo := blocos.TipoPagina(strings.ToLower(strings.TrimSpace(tipoPagina)))
+	if tipo == "" {
+		pagina, erro := s.paginaAberta()
+		if erro != nil {
+			return erro
+		}
+		tipo = pagina.TipoPagina
+	}
+	switch tipo {
+	case blocos.PaginaLoja, blocos.PaginaNoticia, blocos.PaginaVaga, blocos.PaginaGenerico:
+	default:
+		return erroFerramenta("tipo_pagina inválido: %q (loja | noticia | vaga | generico)", tipoPagina)
+	}
+
+	d := estado.Disposicao{Preset: strings.ToLower(strings.TrimSpace(preset))}
+	if d.Preset != "" {
+		if _, ok := blocos.Presets[d.Preset]; !ok {
+			return erroFerramenta("preset desconhecido: %q (válidos: %s)",
+				preset, strings.Join(blocos.NomesPresets(), ", "))
+		}
+	}
+	var err error
+	if d.Ordem, err = converterTipos(ordem); err != nil {
+		return erroFerramenta("%v", err)
+	}
+	if d.Ocultos, err = converterTipos(ocultos); err != nil {
+		return erroFerramenta("%v", err)
+	}
+
+	// Sem nada informado: salva a disposição atual da página aberta —
+	// é o gesto natural de "gostei assim, guarda pra próxima".
+	if d.Preset == "" && len(d.Ordem) == 0 && len(d.Ocultos) == 0 {
+		pagina, erro := s.paginaAberta()
+		if erro != nil {
+			return erro
+		}
+		vistos := map[blocos.Tipo]bool{}
+		for _, b := range pagina.Blocos {
+			if !vistos[b.Tipo] {
+				vistos[b.Tipo] = true
+				d.Ordem = append(d.Ordem, b.Tipo)
+			}
+			if b.Oculto && !contemTipo(d.Ocultos, b.Tipo) {
+				d.Ocultos = append(d.Ocultos, b.Tipo)
+			}
+		}
+	}
+
+	if err := s.Sessao.SalvarDisposicao(tipo, d); err != nil {
+		return erroFerramenta("salvar disposição: %v", err)
+	}
+	return resultadoFerramenta(map[string]any{
+		"salvo":       true,
+		"tipo_pagina": tipo,
+		"disposicao":  d,
+		"arquivo":     s.Sessao.Arquivo(),
+	})
+}
+
+func converterTipos(nomes []string) ([]blocos.Tipo, error) {
+	var tipos []blocos.Tipo
+	for _, nome := range nomes {
+		t := blocos.Tipo(strings.ToLower(strings.TrimSpace(nome)))
+		if !contemTipo(blocos.TiposValidos, t) {
+			return nil, fmt.Errorf("tipo de bloco inválido: %q", nome)
+		}
+		tipos = append(tipos, t)
+	}
+	return tipos, nil
+}
+
+func contemTipo(lista []blocos.Tipo, alvo blocos.Tipo) bool {
+	for _, t := range lista {
+		if t == alvo {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Servidor) verOriginal() map[string]any {
+	pagina, erro := s.paginaAberta()
+	if erro != nil {
+		return erro
+	}
+	return resultadoFerramenta(map[string]any{
+		"url":           pagina.URL,
+		"html_original": pagina.HTMLOriginal,
+	})
+}
+
+func (s *Servidor) permissaoIA(acao string) map[string]any {
+	switch strings.ToLower(strings.TrimSpace(acao)) {
+	case "pausar":
+		s.Sessao.PermissaoIA = false
+	case "retomar":
+		s.Sessao.PermissaoIA = true
+	case "consultar":
+		// só lê
+	default:
+		return erroFerramenta("ação inválida: %q (consultar | pausar | retomar)", acao)
+	}
+	estadoPermissao := "ativa: a IA pode abrir e ler páginas"
+	if !s.Sessao.PermissaoIA {
+		estadoPermissao = "pausada: a IA não pode abrir nem ler páginas"
+	}
+	return resultadoFerramenta(map[string]any{
+		"permissao_ia": s.Sessao.PermissaoIA,
+		"estado":       estadoPermissao,
+	})
+}
