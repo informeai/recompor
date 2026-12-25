@@ -33,12 +33,15 @@ O produto tem três camadas:
    renderizador atual desenha a cena como **SVG gerado em Go** — sem
    HTML/CSS/JS, sem DOM, sem script — com animação declarativa SMIL vinda do
    plano. Ver “A engine” abaixo.
-3. **Camada visual (o modal)** — a casca de demonstração, **já neste
-   repositório**. Uma página única embutida no binário (`go:embed`, sem
-   framework, sem CDN) que simula um app de chat de IA e abre o visualizador
-   sobre ele. Ela conversa com o servidor MCP do próprio binário via
-   `POST /mcp` e exibe, no painel **Engine**, o SVG desenhado pela engine
-   (`GET /cena.svg`). A casca ainda é HTML; o desenho da cena já não é.
+3. **Camada visual (o modal)** — duas cascas sobre o mesmo motor. A de
+   demonstração é uma página única embutida no binário (`go:embed`, sem
+   framework, sem CDN) que simula um app de chat de IA e abre o
+   visualizador sobre ele, exibindo no painel **Engine** o SVG desenhado
+   pela engine (`GET /cena.svg`). A de produto é o **app desktop**
+   (`desktop/`, módulo Go separado): janela nativa com renderização
+   própria — sem webview, sem HTML/CSS/JS — que apresenta a cena
+   rasterizada pela engine e captura a conversa. Ver “App desktop”
+   abaixo.
 4. **Fallback textual** — onde o chat não embutir UI, as ferramentas já
    devolvem os blocos em JSON estruturado, e a IA apresenta no formato que
    o chat tiver. Funciona em todo lugar desde o primeiro dia.
@@ -123,6 +126,93 @@ Testes:
 go vet ./...
 go test ./...
 ```
+
+## App desktop: o modal sobre qualquer app
+
+Nenhum app de chat abre espaço para o modal de terceiros dentro da
+conversa dele — o MCP integra a inteligência, mas a tela é deles. Então
+o modal inverte: **ele abre sobre qualquer app**. O app desktop é essa
+casa da experiência: janela nativa, cena desenhada pela engine, campo de
+conversa embaixo. Você diz “destaca o preço” e a cena se transforma
+animada; diz “abrir original” e o site abre no navegador padrão, fora
+do recompor. Sem botões como modelo de interação (Esc fecha e a rolagem
+move a cena — acessibilidade, não caminho principal).
+
+**Renderizador de janela da engine** (`internal/desenho`, no núcleo,
+zero dependências): consome os frames e o plano de animação de
+`internal/cena` e rasteriza com desenho próprio em Go puro —
+`image/draw`, cartões arredondados na cor do significado, rótulo do
+tipo, texto recortado no cartão, foto como placeholder com legenda
+(baixar a imagem real, com cache, é passo futuro). A fonte é um atlas
+de glifos da DejaVu Sans Mono (licença livre, ver
+`internal/desenho/FONTE-LICENCA.txt`) embutido no binário e desenhado
+por código próprio com amostragem bilinear: a stdlib não tem
+rasterizador de fonte vetorial e a `basicfont` é só ASCII 7×13, sem os
+acentos do pt-BR. A interpolação do plano é função pura
+(`desenho.Interpolar`: plano + t → cena, com easing ease-in-out), a
+mesma que a janela amostra pelo relógio e que o demo exporta como GIF.
+
+**Janela** (`desktop/`, módulo Go separado para a dependência não
+contaminar o núcleo): [Gio](https://gioui.org) — immediate mode,
+desenho próprio, sem webview. Electron/Tauri manteriam HTML/CSS/JS na
+interface, exatamente a pilha que o produto aposenta. A janela é uma
+moldura fina: apresenta a imagem da engine, anima amostrando o plano e
+captura a conversa; nenhum layout de página acontece nela.
+
+### Rodar o demo (sem janela, qualquer máquina)
+
+```bash
+cd desktop
+go run ./cmd/recompor-app --demo
+# grava cena.png e transformacao.gif no diretório atual
+go run ./cmd/recompor-app --demo --url https://exemplo.com/produto \
+    --instrucao "esconde comentários" --saida /tmp
+```
+
+O demo roda o fluxo inteiro sem display: abre o exemplo de loja (ou a
+URL), desmonta, desenha a cena em PNG, aplica a instrução e grava a
+transformação como GIF animado. É a prova da engine desenhando — e o
+teste ponta a ponta do app.
+
+### Compilar a janela
+
+A janela entra com a build tag `gio`; sem ela, o binário compila em
+qualquer lugar e roda o `--demo`:
+
+```bash
+cd desktop
+go build -tags gio -o recompor-app ./cmd/recompor-app
+./recompor-app                      # janela com o exemplo de loja
+./recompor-app --url https://exemplo.com/produto
+```
+
+Dependências de sistema por SO (bibliotecas gráficas que o Gio usa):
+
+- **Windows**: nenhuma além do Go — compila inclusive com
+  `CGO_ENABLED=0` (verificado por cross-compile).
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`); o Gio
+  usa Metal via cgo.
+- **Linux**: compilador C e bibliotecas de desenvolvimento de
+  Wayland/X11, xkbcommon, EGL/OpenGL e Vulkan. Em Debian/Ubuntu:
+  `sudo apt install gcc pkg-config libwayland-dev libx11-dev
+  libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev
+  libxcursor-dev libvulkan-dev`. Sem os headers de Vulkan, a tag
+  `novulkan` compila só com OpenGL: `go build -tags "gio novulkan"`.
+  (No ambiente de desenvolvimento desta fundação faltavam
+  `libvulkan-dev` e `libegl1-mesa-dev`, então a janela Linux não foi
+  linkada aqui; o código Gio foi validado por `go vet` e cross-compile
+  para Windows.)
+
+### Fundação vs. próximo passo
+
+Pronto nesta fundação: renderizador raster da engine + interpolação +
+GIF, fluxo do app (abrir → IR → cena → instrução → animação → abrir
+original), janela Gio com conversa e animação pelo relógio, demo sem
+janela. **Ainda não**: atalho global e bandeja do sistema (o Gio não
+expõe; pede integração por SO — as interfaces estão prontas em
+`desktop/internal/janela`, documentadas como próximo passo), foto real
+com cache, fonte vetorial de verdade, e o modal residente que
+mostra/esconde sobre qualquer app — que depende do atalho global.
 
 ## Como conectar num app de chat que fala MCP
 
@@ -230,15 +320,20 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
   páginas daquele tipo.
 - A classificação de blocos pode errar em layouts exóticos; o preset
   `completo` e o `abrir_original` são a rede de segurança.
-- **SVG é o primeiro alvo da engine**, não o destino: ele prova o desenho
-  sem HTML/CSS/JS e carrega a animação como SMIL, mas a quebra de linhas é
-  estimativa da engine (largura média de caractere), foto é imagem externa
-  referenciada e a interação continua sendo a conversa. Um renderizador
-  nativo de janela, consumindo os mesmos frames e o mesmo plano, é passo
-  futuro — a IR e a cena já foram desenhadas para isso.
+- **SVG foi o primeiro alvo da engine**; o segundo é o rasterizador
+  próprio (`internal/desenho`) que o app desktop apresenta. Nos dois, a
+  quebra de linhas é estimativa da engine (largura média de caractere; o
+  rasterizador encolhe a linha que não couber e recorta no cartão) e a
+  foto ainda é placeholder com legenda no raster (no SVG, imagem externa
+  referenciada). Baixar a foto real com cache é passo futuro.
 - A casca de demonstração (`--http`) ainda desenha os cartões de bloco em
   HTML/CSS/JS ao lado do painel Engine; aposentar esse desenho e deixar só
-  a cena da engine na tela é o próximo passo da camada visual.
+  a cena da engine na tela é o próximo passo da camada visual. O app
+  desktop já não tem esse problema: a janela só apresenta a imagem da
+  engine.
+- No app desktop, atalho global e bandeja ainda não existem (interfaces
+  prontas, integração por SO pendente) — por enquanto a janela abre como
+  janela comum, não como modal residente sobre qualquer app.
 - A extração de páginas JS ainda usa o navegador headless local como
   **fallback** (ver acima): a engine própria é de significado/cena/
   renderização, não um motor de browser completo.
@@ -258,7 +353,12 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
       conversa como controle
 - [ ] Aposentar o desenho de blocos em HTML da casca de demonstração,
       deixando só a cena da engine na tela
-- [ ] Renderizador nativo de janela consumindo os mesmos frames/plano
+- [x] Renderizador raster da engine (`internal/desenho`: desenho próprio
+      em Go puro, atlas de fonte livre embutido, interpolação do plano,
+      PNG/GIF) + fundação do app desktop (`desktop/`, módulo separado,
+      janela Gio atrás da tag `gio`, `--demo` sem janela)
+- [ ] Atalho global + bandeja do sistema (modal residente sobre qualquer
+      app) e foto real com cache no renderizador raster
 - [ ] O modal dentro de apps de chat reais (plugin/componente por plataforma)
 - [x] Renderização de JS com o navegador headless já instalado na máquina
       (descoberta automática ou `--navegador`/`RECOMPOSITOR_NAVEGADOR`,
@@ -278,5 +378,12 @@ internal/cena/          engine de cena/layout, plano de animação e renderizado
 internal/estado/        sessão, permissão da IA e disposições persistidas
 internal/mcp/           protocolo MCP (JSON-RPC 2.0 em stdio e HTTP) e ferramentas
 internal/render/        renderização JS via navegador headless local + heurística
+internal/desenho/       renderizador raster da engine (Go puro, atlas de fonte embutido)
+internal/intencao/      vocabulário da conversa, compartilhado MCP/app
+internal/original/      abrir o site no navegador padrão da máquina
 internal/webui/         casca de demonstração embutida (index.html via go:embed) + /cena.svg
+desktop/                app desktop (módulo Go separado; janela Gio com -tags gio)
+  cmd/recompor-app/     binário do app (--demo sem janela; janela com a tag gio)
+  internal/app/         fluxo do app: abrir → IR → cena → instrução → animação
+  internal/janela/      moldura Gio + interfaces de atalho global/bandeja
 ```

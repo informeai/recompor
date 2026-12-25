@@ -1,0 +1,31 @@
+Fonte do atlas de glifos (atlas.txt)
+====================================
+
+Os bitmaps de glifos embutidos em atlas.txt foram gerados a partir da
+DejaVu Sans Mono (regular e negrito), nos tamanhos e charset descritos
+em fonte.go.
+
+A família DejaVu é distribuída sob uma licença livre permissiva
+(baseada na licença da Bitstream Vera), que permite uso, cópia e
+redistribuição, com ou sem modificação, desde que o aviso de direitos
+e esta permissão acompanhem as cópias. O texto completo da licença
+acompanha a fonte no site do projeto DejaVu (dejavu-fonts.github.io)
+e nos pacotes das distribuições Linux (ex.: fonts-dejavu).
+
+Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream
+Vera is a trademark of Bitstream, Inc.
+Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved.
+DejaVu changes are in public domain.
+
+Regenerar o atlas
+-----------------
+Com Python + Pillow e a DejaVu Sans Mono instalada:
+
+  1. Para cada caractere do charset (ASCII imprimível, Latin-1 e os
+     símbolos ★ ☆ ▦ … — – “ ” ‘ ’ • → ↗ ✓ × ÷ ≤ ≥), renderize o
+     glifo a 64px em escala de cinza, recorte pela caixa do glifo e
+     guarde avanço, deslocamento (x, y), largura, altura e o bitmap
+     alfa em base64 — para a face regular e a negrito.
+  2. Monte o JSON {"regular": {...}, "negrito": {...}} com
+     "tamanho", "ascendente" e "glifos" por face, comprima com zlib
+     (nível 9), codifique em base64 e grave em atlas.txt.

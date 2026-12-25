@@ -12,3 +12,8 @@ disposicoes.json
 .DS_Store
 .idea/
 .vscode/
+
+# App desktop e demo
+/desktop/recompor-app
+cena.png
+transformacao.gif

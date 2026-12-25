@@ -200,7 +200,7 @@ func (s *Servidor) tratar(req requisicao) (resposta, bool) {
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{
 				"name":    "recompor",
-				"version": "0.4.0",
+				"version": "0.5.0",
 			},
 			"instructions": "Visualizador recompositor: abre páginas da web e as " +
 				"devolve desmontadas em blocos semânticos agrupados (título, preço, " +

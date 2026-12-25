@@ -12,14 +12,13 @@ package mcp
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"github.com/informeai/recompor/internal/blocos"
 	"github.com/informeai/recompor/internal/cena"
+	"github.com/informeai/recompor/internal/intencao"
 	"github.com/informeai/recompor/internal/ir"
+	"github.com/informeai/recompor/internal/original"
 )
 
 // estadoCena é o que a sessão guarda sobre a cena atual: disposição
@@ -118,82 +117,10 @@ func (s *Servidor) transformar(preset, instrucao string, largura float64, inclui
 	return resultadoFerramenta(resultado)
 }
 
+// aplicarIntencao delega ao vocabulário compartilhado
+// (internal/intencao): o mesmo que o app desktop usa.
 func (s *Servidor) aplicarIntencao(pagina *blocos.Pagina, preset, instrucao string) (string, error) {
-	if preset != "" {
-		if err := blocos.AplicarPreset(pagina, preset); err != nil {
-			return "", err
-		}
-		return "disposição '" + strings.ToLower(preset) + "' aplicada", nil
-	}
-	texto := strings.ToLower(strings.TrimSpace(instrucao))
-	if texto == "" {
-		return "", fmt.Errorf("informe 'preset' ou 'instrucao'")
-	}
-	citados := blocos.TiposCitados(texto)
-
-	switch {
-	case contemAlgum(texto, "tira o destaque", "sem destaque", "remove o destaque"):
-		s.cena.disposicao.DestaqueID = ""
-		return "destaque removido", nil
-
-	case contemAlgum(texto, "destaca", "destacar", "destaque", "enfatiza"):
-		if len(citados) == 0 {
-			return "", fmt.Errorf("não entendi o que destacar em %q", instrucao)
-		}
-		// Destaca o primeiro elemento visível do tipo citado; se
-		// estava oculto, mostrar faz parte de destacar.
-		for i := range pagina.Blocos {
-			if pagina.Blocos[i].Tipo == citados[0] {
-				pagina.Blocos[i].Oculto = false
-				s.cena.disposicao.DestaqueID = pagina.Blocos[i].ID
-				return string(citados[0]) + " em destaque", nil
-			}
-		}
-		return "", fmt.Errorf("não há bloco do tipo %s nesta página para destacar", citados[0])
-
-	case contemAlgum(texto, "expande", "expandir", "inteiro", "completo o", "abre o texto"):
-		if len(citados) == 0 {
-			return "", fmt.Errorf("não entendi o que expandir em %q", instrucao)
-		}
-		if s.cena.disposicao.Expandidos == nil {
-			s.cena.disposicao.Expandidos = map[string]bool{}
-		}
-		n := 0
-		for _, b := range pagina.Blocos {
-			if b.Tipo == citados[0] && !b.Oculto {
-				s.cena.disposicao.Expandidos[b.ID] = true
-				n++
-			}
-		}
-		if n == 0 {
-			return "", fmt.Errorf("não há bloco visível do tipo %s para expandir", citados[0])
-		}
-		return string(citados[0]) + " expandido", nil
-
-	case contemAlgum(texto, "recolhe", "recolher", "resume o", "encurta"):
-		if len(citados) == 0 {
-			return "", fmt.Errorf("não entendi o que recolher em %q", instrucao)
-		}
-		for _, b := range pagina.Blocos {
-			if b.Tipo == citados[0] {
-				delete(s.cena.disposicao.Expandidos, b.ID)
-			}
-		}
-		return string(citados[0]) + " recolhido", nil
-	}
-
-	// O resto é o vocabulário que reorganizar já entende: presets,
-	// esconder/mostrar, primeiro, só X e Y.
-	return blocos.AplicarInstrucao(pagina, instrucao)
-}
-
-func contemAlgum(texto string, trechos ...string) bool {
-	for _, trecho := range trechos {
-		if strings.Contains(texto, trecho) {
-			return true
-		}
-	}
-	return false
+	return intencao.Aplicar(pagina, &s.cena.disposicao, preset, instrucao)
 }
 
 // --- Abrir original no navegador padrão ------------------------------------
@@ -202,34 +129,14 @@ func contemAlgum(texto string, trechos ...string) bool {
 // Injetável para testes: teste nenhum abre navegador de verdade.
 type AbrirNavegador func(url string) error
 
-// comandoAbrirOriginal é o comando do sistema para abrir uma URL no
-// navegador padrão: xdg-open (Linux), open (macOS), rundll32
-// url.dll,FileProtocolHandler (Windows — sem shell, sem injeção).
+// comandoAbrirOriginal delega a internal/original (compartilhado com
+// o app desktop); o nome fica para os testes do servidor.
 func comandoAbrirOriginal(sistema, url string) (string, []string, error) {
-	switch sistema {
-	case "linux":
-		return "xdg-open", []string{url}, nil
-	case "darwin":
-		return "open", []string{url}, nil
-	case "windows":
-		return "rundll32", []string{"url.dll,FileProtocolHandler", url}, nil
-	default:
-		return "", nil, fmt.Errorf("sistema %q sem comando conhecido para abrir o navegador padrão", sistema)
-	}
+	return original.Comando(sistema, url)
 }
 
 func abrirNavegadorPadrao(url string) error {
-	// Gancho de teste/smoke: RECOMPOSITOR_ABRIR_ORIGINAL aponta um
-	// comando alternativo que recebe a URL como argumento. Sem a
-	// variável, é o navegador padrão do sistema.
-	if alternativo := os.Getenv("RECOMPOSITOR_ABRIR_ORIGINAL"); alternativo != "" {
-		return exec.Command(alternativo, url).Start()
-	}
-	nome, args, err := comandoAbrirOriginal(runtime.GOOS, url)
-	if err != nil {
-		return err
-	}
-	return exec.Command(nome, args...).Start()
+	return original.Abrir(url)
 }
 
 // abrirOriginal é o caminho de produto para "ver o site como ele é":
