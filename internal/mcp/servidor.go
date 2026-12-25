@@ -22,6 +22,7 @@ import (
 
 	"github.com/informeai/recompor/internal/blocos"
 	"github.com/informeai/recompor/internal/estado"
+	"github.com/informeai/recompor/internal/render"
 )
 
 // VersaoProtocolo é a versão do MCP que este servidor declara.
@@ -30,19 +31,52 @@ const VersaoProtocolo = "2024-11-05"
 // BuscarPagina busca o HTML de uma URL. Injetável para testes.
 type BuscarPagina func(url string) (html string, urlFinal string, err error)
 
+// RenderizadorJS executa o JavaScript de uma página e devolve o DOM já
+// montado. Injetável para testes (navegador falso); a implementação real
+// usa um navegador headless já instalado na máquina (internal/render).
+type RenderizadorJS interface {
+	Disponivel() bool
+	Renderizar(url string) (html string, err error)
+}
+
 // Servidor é o servidor MCP do recompositor.
 type Servidor struct {
 	Sessao *estado.Sessao
 	Buscar BuscarPagina
+	// Renderizador é quem executa JS quando a página precisa (ou quando o
+	// usuário força). Pode ser nil/indisponível: aí abrir_url devolve o
+	// HTML estático com aviso honesto, nunca finge que renderizou.
+	Renderizador RenderizadorJS
 	// mu serializa o tratamento das requisições: a sessão guarda uma
 	// página aberta por vez, e o transporte HTTP pode receber chamadas
 	// concorrentes (no stdio elas já chegam uma a uma).
 	mu sync.Mutex
 }
 
-// Novo cria um servidor com o buscador HTTP padrão.
+// Novo cria um servidor com o buscador HTTP padrão e o navegador headless
+// descoberto na máquina (flag/env/PATH/caminhos padrão; ver
+// ConfigurarNavegador para apontar um explicitamente). Sem navegador, o
+// servidor funciona igual — só não renderiza JS, e avisa quando faria
+// diferença.
 func Novo(sessao *estado.Sessao) *Servidor {
-	return &Servidor{Sessao: sessao, Buscar: buscarHTTP}
+	caminho, _ := render.Descobrir("")
+	return &Servidor{
+		Sessao:       sessao,
+		Buscar:       buscarHTTP,
+		Renderizador: render.Novo(caminho),
+	}
+}
+
+// ConfigurarNavegador aponta o navegador headless explicitamente (flag
+// --navegador). Caminho inválido é erro: quem apontou precisa saber, em
+// vez de o servidor trocar por outro navegador em silêncio.
+func (s *Servidor) ConfigurarNavegador(caminho string) error {
+	descoberto, err := render.Descobrir(caminho)
+	if err != nil {
+		return err
+	}
+	s.Renderizador = render.Novo(descoberto)
+	return nil
 }
 
 func buscarHTTP(url string) (string, string, error) {
@@ -157,7 +191,7 @@ func (s *Servidor) tratar(req requisicao) (resposta, bool) {
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{
 				"name":    "recompor",
-				"version": "0.2.0",
+				"version": "0.3.0",
 			},
 			"instructions": "Visualizador recompositor: abre páginas da web e as " +
 				"devolve desmontadas em blocos semânticos agrupados (título, preço, " +
@@ -232,10 +266,18 @@ func definicoesFerramentas() []map[string]any {
 				"semânticos agrupados (título, preço, foto, avaliação, texto, ações, " +
 				"formulário, comentários), com propaganda e rastreadores ocultos. " +
 				"Aplica automaticamente a disposição que o usuário salvou para " +
-				"aquele tipo de página (loja/notícia/vaga/genérico).",
+				"aquele tipo de página (loja/notícia/vaga/genérico). Se a página " +
+				"depender de JavaScript (SPA vazia, noscript pedindo JS, quase " +
+				"nenhum conteúdo no HTML puro), renderiza com o navegador headless " +
+				"local, se houver um; o retorno diz a origem_html (estatico ou " +
+				"renderizado_js) e traz aviso quando a página pode ter vindo " +
+				"incompleta por falta de navegador.",
 			"inputSchema": objeto(map[string]any{
 				"url":  texto("URL da página (http/https)"),
 				"html": texto("HTML já obtido, alternativa a buscar a URL (útil offline/testes)"),
+				"renderizar_js": booleano("true força renderizar o JavaScript no " +
+					"navegador headless local; false desliga; omitido = automático " +
+					"(só quando a página parece depender de JS)"),
 			}),
 		},
 		{
@@ -302,13 +344,14 @@ func (s *Servidor) chamarFerramenta(nome string, argumentos json.RawMessage) map
 	switch nome {
 	case "abrir_url":
 		var args struct {
-			URL  string `json:"url"`
-			HTML string `json:"html"`
+			URL          string `json:"url"`
+			HTML         string `json:"html"`
+			RenderizarJS *bool  `json:"renderizar_js"`
 		}
 		if err := decodificar(argumentos, &args); err != nil {
 			return erroFerramenta("%v", err)
 		}
-		return s.abrirURL(args.URL, args.HTML)
+		return s.abrirURL(args.URL, args.HTML, args.RenderizarJS)
 	case "listar_blocos":
 		var args struct {
 			IncluirOcultos bool `json:"incluir_ocultos"`
@@ -362,28 +405,95 @@ func decodificar(bruto json.RawMessage, destino any) error {
 	return nil
 }
 
-func (s *Servidor) abrirURL(url, htmlFonte string) map[string]any {
-	if htmlFonte == "" {
-		if url == "" {
-			return erroFerramenta("informe 'url' (ou 'html' já obtido)")
+// abrirURL busca o HTML puro primeiro e só acorda o navegador headless
+// quando faz diferença: renderizar_js true força, false desliga, omitido
+// decide pela heurística (SPA vazia, noscript pedindo JS, quase nenhum
+// conteúdo extraível). Sem navegador ou com falha de renderização,
+// devolve o resultado estático com aviso honesto — nunca finge que
+// renderizou. origem_html no retorno diz como a página foi obtida.
+func (s *Servidor) abrirURL(url, htmlFonte string, renderizarJS *bool) map[string]any {
+	origem := "estatico"
+	aviso := ""
+
+	if htmlFonte != "" {
+		// HTML já obtido não tem o que renderizar: não há URL para o
+		// navegador abrir. Se ele parece depender de JS, avisa.
+		pagina := blocos.Extrair(htmlFonte, url)
+		if renderizarJS != nil && *renderizarJS {
+			aviso = "renderizar_js ignorado: o HTML já veio pronto, sem URL para o navegador abrir"
+		} else if renderizarJS == nil {
+			if precisa, motivo := render.PrecisaJS(htmlFonte, pagina); precisa {
+				aviso = "este HTML parece depender de JavaScript (" + motivo +
+					") e pode estar incompleto; abra pela URL para renderizar"
+			}
 		}
-		buscado, urlFinal, err := s.Buscar(url)
-		if err != nil {
-			return erroFerramenta("%v", err)
-		}
-		htmlFonte, url = buscado, urlFinal
+		return s.entregarPagina(pagina, origem, aviso)
 	}
+
+	if url == "" {
+		return erroFerramenta("informe 'url' (ou 'html' já obtido)")
+	}
+	buscado, urlFinal, err := s.Buscar(url)
+	if err != nil {
+		return erroFerramenta("%v", err)
+	}
+	htmlFonte, url = buscado, urlFinal
 	pagina := blocos.Extrair(htmlFonte, url)
+
+	forcar := renderizarJS != nil && *renderizarJS
+	desligado := renderizarJS != nil && !*renderizarJS
+	precisa, motivo := render.PrecisaJS(htmlFonte, pagina)
+
+	if !desligado && (forcar || precisa) {
+		switch {
+		case s.Renderizador == nil || !s.Renderizador.Disponivel():
+			aviso = "a página parece depender de JavaScript (" + motivo +
+				"), mas nenhum navegador headless foi encontrado nesta máquina; " +
+				"mostrando o HTML estático, que pode estar incompleto. " +
+				"Instale Chrome/Chromium/Edge/Brave ou aponte um com " +
+				"--navegador / RECOMPOSITOR_NAVEGADOR"
+			if forcar && !precisa {
+				aviso = "renderizar_js pedido, mas nenhum navegador headless foi " +
+					"encontrado nesta máquina; mostrando o HTML estático. " +
+					"Instale Chrome/Chromium/Edge/Brave ou aponte um com " +
+					"--navegador / RECOMPOSITOR_NAVEGADOR"
+			}
+		default:
+			dom, err := s.Renderizador.Renderizar(url)
+			if err != nil {
+				aviso = "a renderização com o navegador headless falhou (" +
+					err.Error() + "); mostrando o HTML estático, que pode estar incompleto"
+			} else if renderizada := blocos.Extrair(dom, url); len(renderizada.Visiveis()) > 0 ||
+				len(pagina.Visiveis()) == 0 {
+				pagina = renderizada
+				origem = "renderizado_js"
+			} else {
+				aviso = "o navegador headless devolveu uma página sem blocos " +
+					"visíveis; mantendo o HTML estático"
+			}
+		}
+	}
+
+	return s.entregarPagina(pagina, origem, aviso)
+}
+
+func (s *Servidor) entregarPagina(pagina *blocos.Pagina, origem, aviso string) map[string]any {
+	pagina.OrigemHTML = origem
 	aplicado := s.Sessao.Abrir(pagina)
-	return resultadoFerramenta(map[string]any{
+	resultado := map[string]any{
 		"url":                    pagina.URL,
 		"titulo":                 pagina.Titulo,
 		"tipo_pagina":            pagina.TipoPagina,
+		"origem_html":            origem,
 		"rastreadores_removidos": pagina.Rastreadores,
 		"disposicao_aplicada":    aplicado,
 		"blocos_visiveis":        pagina.Visiveis(),
 		"blocos_ocultos":         len(pagina.Blocos) - len(pagina.Visiveis()),
-	})
+	}
+	if aviso != "" {
+		resultado["aviso"] = aviso
+	}
+	return resultadoFerramenta(resultado)
 }
 
 func (s *Servidor) paginaAberta() (*blocos.Pagina, map[string]any) {
@@ -405,6 +515,7 @@ func (s *Servidor) listarBlocos(incluirOcultos bool) map[string]any {
 	return resultadoFerramenta(map[string]any{
 		"url":         pagina.URL,
 		"tipo_pagina": pagina.TipoPagina,
+		"origem_html": pagina.OrigemHTML,
 		"blocos":      lista,
 	})
 }
@@ -525,6 +636,7 @@ func (s *Servidor) verOriginal() map[string]any {
 	}
 	return resultadoFerramenta(map[string]any{
 		"url":           pagina.URL,
+		"origem_html":   pagina.OrigemHTML,
 		"html_original": pagina.HTMLOriginal,
 	})
 }

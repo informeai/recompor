@@ -27,6 +27,11 @@ func main() {
 			"ou $RECOMPOSITOR_DISPOSICOES)")
 	enderecoHTTP := flag.String("http", "",
 		"endereço da camada visual, ex.: :8080 (sem a flag, roda MCP em stdio)")
+	navegador := flag.String("navegador", "",
+		"caminho do navegador headless (Chrome/Chromium/Edge/Brave) para "+
+			"renderizar páginas que dependem de JavaScript (padrão: "+
+			"$RECOMPOSITOR_NAVEGADOR ou descoberta automática; sem navegador, "+
+			"páginas JS vêm do HTML estático, com aviso)")
 	flag.Parse()
 
 	sessao, err := estado.Novo(*arquivo)
@@ -35,6 +40,12 @@ func main() {
 		os.Exit(1)
 	}
 	servidor := mcp.Novo(sessao)
+	if *navegador != "" {
+		if err := servidor.ConfigurarNavegador(*navegador); err != nil {
+			fmt.Fprintln(os.Stderr, "recompor:", err)
+			os.Exit(1)
+		}
+	}
 
 	if *enderecoHTTP != "" {
 		servidorHTTP := &http.Server{
@@ -42,7 +53,7 @@ func main() {
 			Handler:           webui.Handler(servidor),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		fmt.Fprintln(os.Stderr, "recompor 0.2.0 camada visual em http://localhost"+
+		fmt.Fprintln(os.Stderr, "recompor 0.3.0 camada visual em http://localhost"+
 			*enderecoHTTP+" (MCP em POST /mcp; disposições em "+sessao.Arquivo()+")")
 		if err := servidorHTTP.ListenAndServe(); err != nil {
 			fmt.Fprintln(os.Stderr, "recompor:", err)
@@ -52,7 +63,7 @@ func main() {
 	}
 
 	// Logs vão para stderr: stdout é o canal do protocolo MCP.
-	fmt.Fprintln(os.Stderr, "recompor 0.2.0 ouvindo em stdio (disposições em",
+	fmt.Fprintln(os.Stderr, "recompor 0.3.0 ouvindo em stdio (disposições em",
 		sessao.Arquivo()+")")
 	if err := servidor.Servir(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "recompor:", err)

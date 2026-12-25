@@ -94,6 +94,34 @@ Opcional: `--disposicoes /caminho/disposicoes.json` (ou a variável
 padrão: pasta de configuração do usuário, em
 `recompor/disposicoes.json`.
 
+### Páginas que dependem de JavaScript
+
+Muito site hoje só monta o conteúdo depois que o JavaScript roda — no HTML
+puro vem uma casca vazia. O `abrir_url` percebe isso (raiz de SPA vazia
+tipo `<div id="root"></div>`, `<noscript>` pedindo JS, quase nenhum
+conteúdo extraível com scripts presentes) e, **se houver um navegador
+headless já instalado na máquina** (Chrome, Chromium, Edge ou Brave),
+renderiza a página com ele (`--headless --dump-dom`, perfil temporário
+limpo, removido depois) e desmonta o DOM já executado. Nada é baixado e
+nenhuma dependência entra no binário: o navegador é o do usuário, rodando
+local.
+
+- **Automático por padrão.** O parâmetro `renderizar_js` de `abrir_url`
+  força (`true`) ou desliga (`false`); na camada visual há o controle
+  “renderizar JS: automático/ligado/desligado”.
+- **Transparência.** O retorno diz `origem_html`: `estatico` ou
+  `renderizado_js`. Se a página parece depender de JS mas não há
+  navegador (ou a renderização falha), o retorno traz um `aviso` dizendo
+  que o conteúdo pode estar incompleto — nunca fingimos que renderizamos.
+- **Apontar o navegador.** Descoberta automática pelo PATH e pelos
+  caminhos padrão de instalação (Linux/macOS/Windows). Para apontar um
+  específico: `--navegador /caminho/do/chrome` ou a variável
+  `RECOMPOSITOR_NAVEGADOR`. Caminho apontado e inválido é erro na partida,
+  não troca silenciosa por outro.
+- **Sem login.** O perfil é temporário e limpo: sem cookies, sem a conta
+  do usuário, sem tocar no perfil real dele. Páginas autenticadas
+  continuam fora do escopo (ver roadmap).
+
 Depois de conectado, peça no chat algo como: *“abre essa página pra mim”*,
 *“só o essencial”*, *“esconde os comentários”*, *“preço primeiro”*,
 *“guarda essa disposição pras próximas lojas”*.
@@ -102,7 +130,7 @@ Depois de conectado, peça no chat algo como: *“abre essa página pra mim”*,
 
 | Ferramenta | O que faz |
 |---|---|
-| `abrir_url` | Busca a página (ou recebe `html` já obtido), desmonta em blocos semânticos, classifica o tipo da página (loja/notícia/vaga/genérico), conta rastreadores removidos e aplica a disposição salva para aquele tipo. Propaganda nasce oculta. |
+| `abrir_url` | Busca a página (ou recebe `html` já obtido), desmonta em blocos semânticos, classifica o tipo da página (loja/notícia/vaga/genérico), conta rastreadores removidos e aplica a disposição salva para aquele tipo. Propaganda nasce oculta. Página que depende de JS é renderizada no navegador headless local, se houver um (`renderizar_js` força/desliga; retorno traz `origem_html` e `aviso` quando pode vir incompleta). |
 | `listar_blocos` | Lista os blocos na disposição atual. `incluir_ocultos: true` mostra também o que está escondido, marcado — transparência. |
 | `reorganizar` | Reorganiza por preset (`essencial`, `compra`, `leitura`, `completo`) ou por instrução em pt-BR: “só o essencial”, “esconde comentários”, “preço primeiro”, “salário primeiro”, “mostra avaliações”, “só preço e foto”. Instrução não entendida é erro — nunca fingimos que fizemos. |
 | `definir_disposicao` | Salva a preferência do usuário por tipo de página (preset, ordem de tipos e/ou tipos ocultos), persistida em arquivo JSON local. Sem argumentos de disposição, salva a disposição atual da página aberta. |
@@ -125,11 +153,17 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
   rastreadores removidos. `ver_original` sempre mostra a página como ela é.
 - **Sem login nesta versão.** O MVP lê páginas públicas; páginas logadas,
   senha e pagamento ficam para depois, sempre com o usuário no comando.
+  Mesmo a renderização JS usa perfil temporário limpo, sem cookies nem a
+  conta do usuário, e só abre `http`/`https`.
 
 ## Limitações conhecidas do MVP
 
-- A extração é heurística (parser HTML próprio, só stdlib): páginas muito
-  dependentes de JavaScript podem vir incompletas, porque não executamos JS.
+- A extração é heurística (parser HTML próprio, só stdlib). Páginas que
+  dependem de JavaScript são renderizadas com o navegador headless já
+  instalado na máquina, se houver um; sem navegador, elas vêm do HTML
+  estático, com aviso de que podem estar incompletas. A heurística de
+  “precisa de JS” pode errar nos dois sentidos — `renderizar_js: true`
+  força quando o usuário sabe que precisa.
 - Uma página aberta por vez por sessão.
 - Na camada visual, arrastar/ocultar blocos individuais vale para a página
   aberta; ao salvar, a disposição persistida é por **tipo** de bloco (ordem
@@ -147,8 +181,10 @@ A IA vendo a página do usuário é o recurso — e o medo. Por isso:
       (`--http :8080`), o modal recompositor sobre um chat simulado,
       consumindo o MCP de verdade
 - [ ] O modal dentro de apps de chat reais (plugin/componente por plataforma)
-- [ ] Navegador real por trás (renderização de JS e páginas autenticadas,
-      com o usuário no comando) — continua pendente
+- [x] Renderização de JS com o navegador headless já instalado na máquina
+      (descoberta automática ou `--navegador`/`RECOMPOSITOR_NAVEGADOR`,
+      perfil temporário limpo, decisão automática com aviso honesto)
+- [ ] Páginas autenticadas, com o usuário no comando — continua pendente
 - [ ] Ações na página com permissão visível (clicar, preencher formulário)
 - [ ] Disposições compartilháveis (a “minha tela pra lojas” de uma pessoa
       servir de ponto de partida pra outra)
@@ -160,5 +196,6 @@ cmd/recompor/   binário (stdio sem flags; camada visual com --http)
 internal/blocos/        extração, classificação e reorganização de blocos
 internal/estado/        sessão, permissão da IA e disposições persistidas
 internal/mcp/           protocolo MCP (JSON-RPC 2.0 em stdio e HTTP) e ferramentas
+internal/render/        renderização JS via navegador headless local + heurística
 internal/webui/         camada visual embutida (index.html via go:embed)
 ```

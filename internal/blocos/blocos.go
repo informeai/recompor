@@ -71,6 +71,10 @@ type Pagina struct {
 	// Rastreadores é a contagem de scripts/iframes de terceiros removidos
 	// na desmontagem (transparência: nada some sem ser dito).
 	Rastreadores int `json:"rastreadores_removidos"`
+	// OrigemHTML diz como o HTML foi obtido: "estatico" (busca direta) ou
+	// "renderizado_js" (DOM depois de executar o JavaScript no navegador
+	// headless local). Transparência: a IA e o usuário sabem o que viram.
+	OrigemHTML string `json:"origem_html,omitempty"`
 }
 
 // Visiveis devolve só os blocos não ocultos, na ordem atual.

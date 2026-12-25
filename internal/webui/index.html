@@ -19,7 +19,7 @@
   button:hover{border-color:var(--muted)}
   button:disabled{opacity:.45;cursor:not-allowed}
   button.primario{background:#1f6feb;border-color:#1f6feb;color:#fff}
-  input{font:inherit;background:var(--bg);color:var(--texto);
+  input,select{font:inherit;background:var(--bg);color:var(--texto);
     border:1px solid var(--borda);border-radius:6px;padding:.45rem .6rem;min-width:0}
   a{color:var(--azul)}
 
@@ -64,6 +64,9 @@
     color:#ffb4ae;border-radius:8px;padding:.6rem .8rem;margin:.6rem 0;
     white-space:pre-wrap;word-break:break-word}
   #status{color:var(--muted);font-size:.87rem;min-height:1.3em;margin:.4rem 0}
+  #aviso{display:none;background:#2d2103;border:1px solid var(--amarelo);
+    color:#f0d48a;border-radius:8px;padding:.6rem .8rem;margin:.6rem 0;
+    white-space:pre-wrap;word-break:break-word;font-size:.9rem}
   #bloqueio{display:none;text-align:center;padding:2rem 1rem;
     border:1px dashed var(--vermelho);border-radius:10px;margin:.8rem 0}
   #bloqueio .grande{font-size:1.05rem;margin-bottom:.5rem}
@@ -153,9 +156,16 @@
       <button data-exemplo="noticia">notícia</button>
       <button data-exemplo="vaga">vaga</button>
       <button data-exemplo="example">example.com</button>
+      <span class="rotulo-linha">renderizar JS:</span>
+      <select id="renderizar-js" title="Executar o JavaScript da página no navegador headless local">
+        <option value="automatico" selected>automático</option>
+        <option value="ligado">ligado</option>
+        <option value="desligado">desligado</option>
+      </select>
     </div>
 
     <div id="erro" role="alert"></div>
+    <div id="aviso" role="status"></div>
     <div id="status"></div>
 
     <div id="bloqueio">
@@ -308,10 +318,20 @@ async function sincronizarBlocos() {
   estado.blocos = lista.blocos || [];
   renderizar();
 }
+function mostrarAviso(texto) {
+  const el = $("aviso");
+  el.textContent = texto ? "⚠ " + texto : "";
+  el.style.display = texto ? "block" : "none";
+}
 async function abrir(argumentos, descricaoChat) {
   abrirModal();
   await comErro(async () => {
     status("abrindo e desmontando a página…");
+    mostrarAviso("");
+    const escolhaJS = $("renderizar-js").value;
+    if (!argumentos.html && escolhaJS !== "automatico")
+      argumentos = Object.assign({}, argumentos,
+        {renderizar_js: escolhaJS === "ligado"});
     const r = await ferramenta("abrir_url", argumentos);
     estado.pagina = r;
     estado.originalAberto = false;
@@ -324,7 +344,11 @@ async function abrir(argumentos, descricaoChat) {
     if (r.rastreadores_removidos) resumo += ", " + r.rastreadores_removidos + " rastreadores removidos";
     resumo += ".";
     if (r.disposicao_aplicada) resumo += " " + r.disposicao_aplicada + ".";
+    if (r.origem_html === "renderizado_js")
+      resumo += " JavaScript renderizado no navegador local.";
     status(resumo);
+    mostrarAviso(r.aviso || "");
+    if (r.aviso && descricaoChat) mensagem("ia", "⚠ " + r.aviso);
     if (descricaoChat) mensagem("ia", resumo);
   });
 }
@@ -400,7 +424,8 @@ function renderizar() {
   const meta = $("meta-pagina");
   if (estado.pagina) {
     meta.textContent = (estado.pagina.titulo ? estado.pagina.titulo + " · " : "") +
-      estado.pagina.url + " · tipo: " + estado.pagina.tipo_pagina;
+      estado.pagina.url + " · tipo: " + estado.pagina.tipo_pagina +
+      (estado.pagina.origem_html ? " · origem: " + estado.pagina.origem_html : "");
   } else meta.textContent = "";
 
   const visiveis = estado.blocos.filter(b => !b.oculto);
